@@ -7,8 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from cbom_hlasm import __version__
-from cbom_hlasm.cbom_builder import build_cyclonedx_cbom
+from cbom_hlasm import (
+    PolicyRuleId,
+    RiskLevel,
+    __version__,
+    build_cyclonedx_cbom,
+    build_markdown_report,
+    build_sarif_report,
+    evaluate_findings,
+    exceeds_threshold,
+    merge_cyclonedx_cboms,
+    scan_paths,
+)
 from cbom_hlasm.cli import main, scan_hlasm_file
 from cbom_hlasm.models import (
     AssetType,
@@ -512,3 +522,192 @@ def test_cli_nonexistent_target_returns_error(
 
     assert exit_code == 2
     assert "does not exist" in capsys.readouterr().err
+
+
+def test_phase4_policy_engine_and_fail_on_gate(tmp_path: Path) -> None:
+    source = "\n".join(
+        [
+            "POLMOD   CSECT",
+            "         LHI   R0,1",
+            "         KM    R2,R4",  # DEA-ECB -> critical weak algo
+            "         LHI   R0,18",
+            "         KM    R2,R4",  # AES-128-ECB -> critical ECB mode
+            "         LHI   R0,2",
+            "         KDSA  R2,R4",  # ECDSA-Verify-P384 -> high quantum-vulnerable
+            "         LHI   R0,20",
+            "         KMA   R2,R4,R6",  # AES-256-GCM -> low quantum-safe
+            "         CALL  CSNBSAE,(RC,RSN,EXL,EXD,RCNT,UNK)",  # unresolved -> medium
+            "         CALL  GSK_ENVIRONMENT_OPEN",
+            "TLS10    DC    C'GSK_PROTOCOL_TLSV1'",  # deprecated TLS -> critical
+            "AES_KEY  DC    XL16'00112233445566778899AABBCCDDEEFF'",  # hardcoded key
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    assessments = evaluate_findings(findings)
+    by_name = {a.finding.name: a for a in assessments}
+
+    assert by_name["DEA"].rule_id is PolicyRuleId.WEAK_ALGORITHM
+    assert by_name["DEA"].risk is RiskLevel.CRITICAL
+    assert by_name["AES-128"].rule_id is PolicyRuleId.INSECURE_MODE
+    assert by_name["AES-128"].risk is RiskLevel.CRITICAL
+    assert by_name["ECDSA-P384"].rule_id is PolicyRuleId.QUANTUM_VULNERABLE
+    assert by_name["ECDSA-P384"].risk is RiskLevel.HIGH
+    assert (
+        by_name["ICSF-Symmetric-Alg-Encipher"].rule_id is PolicyRuleId.UNRESOLVED_SITE
+    )
+    assert by_name["ICSF-Symmetric-Alg-Encipher"].risk is RiskLevel.MEDIUM
+    assert by_name["AES-256-GCM"].rule_id is PolicyRuleId.APPROVED
+    assert by_name["AES-256-GCM"].risk is RiskLevel.LOW
+    assert by_name["AES_KEY"].rule_id is PolicyRuleId.HARDCODED_MATERIAL
+    assert by_name["AES_KEY"].risk is RiskLevel.CRITICAL
+    assert any(a.rule_id is PolicyRuleId.DEPRECATED_PROTOCOL for a in assessments)
+    assert exceeds_threshold(assessments, RiskLevel.CRITICAL)
+
+    # CLI --fail-on gate returns 1 on weak code and 0 on clean quantum-safe code
+    weak_file = tmp_path / "weak.hlasm"
+    weak_file.write_text(source, encoding="utf-8")
+    out_cbom = tmp_path / "weak.cbom.json"
+    assert (
+        main(
+            [
+                str(weak_file),
+                "--validate",
+                "--fail-on",
+                "critical",
+                "-o",
+                str(out_cbom),
+            ]
+        )
+        == 1
+    )
+    assert out_cbom.is_file()
+
+    clean_file = tmp_path / "clean.hlasm"
+    clean_file.write_text(
+        "         LHI   R0,20\n         KMA   R2,R4,R6\n", encoding="utf-8"
+    )
+    assert main([str(clean_file), "--validate", "--fail-on", "medium"]) == 0
+
+
+def test_phase4_sarif_and_markdown_reporters(tmp_path: Path) -> None:
+    sample = Path(__file__).resolve().parents[1] / "samples" / "paycrypt.hlasm"
+    sarif_out = tmp_path / "report.sarif.json"
+    md_out = tmp_path / "report.md"
+
+    assert (
+        main(
+            [
+                str(sample),
+                "--output-format",
+                "sarif",
+                "--include-low",
+                "-o",
+                str(sarif_out),
+            ]
+        )
+        == 0
+    )
+    sarif = json.loads(sarif_out.read_text(encoding="utf-8"))
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "cbom-hlasm"
+    assert len(run["results"]) >= 5
+    assert any(
+        r["ruleId"] == PolicyRuleId.HARDCODED_MATERIAL.value for r in run["results"]
+    )
+
+    # Default SARIF (include_low=False) omits low-risk entries
+    assessments = evaluate_findings(scan_hlasm_file(sample))
+    filtered_sarif = build_sarif_report(assessments, include_low=False)
+    filtered_results = filtered_sarif["runs"][0]["results"]
+    assert all(r["level"] != "note" for r in filtered_results)
+
+    assert (
+        main(
+            [
+                str(sample),
+                "--app-name",
+                "PAYCRYPT-AUDIT",
+                "--output-format",
+                "markdown",
+                "-o",
+                str(md_out),
+            ]
+        )
+        == 0
+    )
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "# HLASM Cryptographic Bill of Materials — PAYCRYPT-AUDIT" in md_text
+    assert "## Executive Summary" in md_text
+    assert "## Cryptographic Inventory" in md_text
+    assert "AES-128-CBC" in md_text
+
+    # Direct API smoke check
+    assert "Files scanned | 1" in build_markdown_report(assessments, files_scanned=1)
+
+
+def test_phase4_parallel_scan_audit_metadata_and_cbom_merge(tmp_path: Path) -> None:
+    d1 = tmp_path / "app1"
+    d2 = tmp_path / "app2"
+    d1.mkdir()
+    d2.mkdir()
+    (d1 / "a.hlasm").write_text(
+        "         LHI   R0,20\n         KMA   R2,R4,R6\n", encoding="utf-8"
+    )
+    (d1 / "b.hlasm").write_text(
+        "         LHI   R0,2\n         KIMD  R2,R4\n", encoding="utf-8"
+    )
+    (d2 / "c.hlasm").write_text(
+        "         LHI   R0,148\n         KMA   R2,R4,R6\n", encoding="utf-8"
+    )
+
+    serial = scan_paths([d1], jobs=1)
+    parallel = scan_paths([d1], jobs=2)
+    assert serial.files_scanned == 2
+    assert parallel.files_scanned == 2
+    assert [f.name for f in serial.findings] == [f.name for f in parallel.findings]
+
+    cbom1_path = tmp_path / "cbom1.json"
+    cbom2_path = tmp_path / "cbom2.json"
+    merged_path = tmp_path / "enterprise.cbom.json"
+
+    assert main([str(d1), "--jobs", "2", "--validate", "-o", str(cbom1_path)]) == 0
+    assert main([str(d2), "--validate", "-o", str(cbom2_path)]) == 0
+
+    cbom1 = json.loads(cbom1_path.read_text(encoding="utf-8"))
+    meta_props = {p["name"]: p["value"] for p in cbom1["metadata"]["properties"]}
+    assert meta_props["cbom:hlasm:files-scanned"] == "2"
+
+    assert (
+        main(
+            [
+                "--merge",
+                "--validate",
+                "--app-name",
+                "ENTERPRISE-ZOS",
+                str(cbom1_path),
+                str(cbom2_path),
+                "-o",
+                str(merged_path),
+            ]
+        )
+        == 0
+    )
+    merged = json.loads(merged_path.read_text(encoding="utf-8"))
+    assert validate_cyclonedx_cbom(merged) == []
+    assert merged["metadata"]["component"]["name"] == "ENTERPRISE-ZOS"
+
+    # AES-256-GCM from app1 (encrypt) and app2 (decrypt) deduplicated into 1 component
+    gcm_comps = [c for c in merged["components"] if c["name"] == "AES-256-GCM"]
+    assert len(gcm_comps) == 1
+    assert len(gcm_comps[0]["evidence"]["occurrences"]) == 2
+    gcm_funcs = set(
+        gcm_comps[0]["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"]
+    )
+    assert {"encrypt", "decrypt"}.issubset(gcm_funcs)
+
+    # Direct API check on merge_cyclonedx_cboms
+    direct_merged = merge_cyclonedx_cboms(
+        [cbom1, json.loads(cbom2_path.read_text(encoding="utf-8"))]
+    )
+    assert validate_cyclonedx_cbom(direct_merged) == []

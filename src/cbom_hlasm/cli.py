@@ -6,12 +6,27 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from . import __version__
-from .cbom_builder import build_cyclonedx_cbom
-from .models import CryptoFinding
+from .cbom_builder import CycloneDXCBOMDict, build_cyclonedx_cbom
 from .normalizer import SourceFormat
-from .scanner import HLASM_EXTENSIONS, iter_hlasm_files, scan_hlasm_file
+from .policy import RiskLevel, evaluate_findings, exceeds_threshold
+from .reporters import (
+    build_markdown_report,
+    build_sarif_report,
+    merge_cyclonedx_cboms,
+)
+from .scanner import HLASM_EXTENSIONS, scan_hlasm_file, scan_paths
+from .validation import validate_cyclonedx_cbom
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 1:
+        msg = "must be an integer >= 1"
+        raise argparse.ArgumentTypeError(msg)
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
         "targets",
         nargs="+",
         type=Path,
-        help="HLASM source files or directories to scan",
+        help="HLASM source files/directories to scan (or CBOM JSON files with --merge)",
     )
     parser.add_argument(
         "--app-name",
@@ -40,7 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         "--output",
         type=Path,
-        help="Output CBOM JSON file path (default: stdout)",
+        help="Output file path (default: stdout)",
+    )
+    parser.add_argument(
+        "--output-format",
+        choices=("cyclonedx", "sarif", "markdown"),
+        default="cyclonedx",
+        help="Output format: cyclonedx (default), sarif (2.1.0), or markdown",
     )
     parser.add_argument(
         "--encoding",
@@ -74,6 +95,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include extensionless text files (e.g., extracted z/OS PDS members)",
     )
     parser.add_argument(
+        "-j",
+        "--jobs",
+        type=_positive_int,
+        default=1,
+        help="Number of parallel worker processes for multi-file scans (default: 1)",
+    )
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Validate generated CycloneDX 1.6 CBOM against the official JSON schema",
+    )
+    parser.add_argument(
+        "--fail-on",
+        choices=(
+            RiskLevel.CRITICAL.value,
+            RiskLevel.HIGH.value,
+            RiskLevel.MEDIUM.value,
+        ),
+        default=None,
+        help="Exit with code 1 if any finding meets or exceeds this risk level",
+    )
+    parser.add_argument(
+        "--include-low",
+        action="store_true",
+        help="Include low-risk inventory entries when emitting SARIF output",
+    )
+    parser.add_argument(
+        "--merge",
+        action="store_true",
+        help="Merge multiple existing CycloneDX 1.6 CBOM JSON files into one CBOM",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -87,6 +140,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_output(rendered: str, output_path: Path | None) -> None:
+    if output_path is not None:
+        output_path.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+
+
+def _validate_cbom_or_report(cbom: CycloneDXCBOMDict) -> int:
+    try:
+        errors = validate_cyclonedx_cbom(cbom)
+    except RuntimeError as exc:
+        print(f"cbom-hlasm: validation error: {exc}", file=sys.stderr)
+        return 3
+    if errors:
+        for err in errors:
+            print(f"cbom-hlasm: schema violation: {err}", file=sys.stderr)
+        return 3
+    return 0
+
+
+def _load_cbom_json(target: Path) -> CycloneDXCBOMDict:
+    parsed = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        msg = f"Expected JSON object in {target}"
+        raise TypeError(msg)
+    return cast("CycloneDXCBOMDict", parsed)
+
+
+def _run_merge_mode(args: argparse.Namespace) -> int:
+    try:
+        loaded = [_load_cbom_json(target) for target in args.targets]
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"cbom-hlasm: error: {exc}", file=sys.stderr)
+        return 2
+
+    merged = merge_cyclonedx_cboms(
+        loaded, app_name=args.app_name, app_version=args.app_version
+    )
+    if args.validate:
+        rc = _validate_cbom_or_report(merged)
+        if rc != 0:
+            return rc
+
+    _write_output(json.dumps(merged, indent=2), args.output)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the cbom-hlasm CLI and return an exit status code."""
     parser = build_parser()
@@ -97,40 +197,59 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(levelname)s: %(message)s",
     )
 
+    if args.merge:
+        return _run_merge_mode(args)
+
     extensions = frozenset(
         ext.strip() for ext in args.extensions.split(",") if ext.strip()
     )
     source_format = SourceFormat(args.source_format)
 
-    all_findings: list[CryptoFinding] = []
     try:
-        for file_path in iter_hlasm_files(
+        report = scan_paths(
             args.targets,
+            encoding=args.encoding,
+            source_format=source_format,
+            copybook_paths=args.copybook_paths,
             extensions=extensions,
             include_extensionless=args.include_extensionless,
-        ):
-            all_findings.extend(
-                scan_hlasm_file(
-                    file_path,
-                    encoding=args.encoding,
-                    source_format=source_format,
-                    copybook_paths=args.copybook_paths,
-                )
-            )
-    except OSError as exc:
+            jobs=args.jobs,
+        )
+    except (OSError, ValueError) as exc:
         print(f"cbom-hlasm: error: {exc}", file=sys.stderr)
         return 2
 
-    cbom = build_cyclonedx_cbom(
-        all_findings, app_name=args.app_name, app_version=args.app_version
-    )
-    rendered = json.dumps(cbom, indent=2)
+    assessments = evaluate_findings(report.findings)
 
-    if args.output is not None:
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+    if args.output_format == "cyclonedx":
+        cbom = build_cyclonedx_cbom(
+            report.findings,
+            app_name=args.app_name,
+            app_version=args.app_version,
+            metadata_properties=report.to_metadata_properties(),
+        )
+        if args.validate:
+            rc = _validate_cbom_or_report(cbom)
+            if rc != 0:
+                return rc
+        rendered = json.dumps(cbom, indent=2)
+    elif args.output_format == "sarif":
+        sarif = build_sarif_report(assessments, include_low=args.include_low)
+        rendered = json.dumps(sarif, indent=2)
     else:
-        print(rendered)
+        rendered = build_markdown_report(
+            assessments,
+            app_name=args.app_name,
+            files_scanned=report.files_scanned,
+            parse_errors=report.parse_errors,
+        )
 
+    _write_output(rendered, args.output)
+
+    if args.fail_on is not None and exceeds_threshold(
+        assessments, RiskLevel(args.fail_on)
+    ):
+        return 1
     return 0
 
 
