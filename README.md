@@ -89,9 +89,9 @@ expires = "2027-06-30"
 - `make setup` — Install dependencies (`make sync`) and generate the ANTLR4 parser (`make generate`)
 - `make sync` — Sync dependencies from `uv.lock`
 - `make generate` — Regenerate the ANTLR4 lexer/parser (`4.13.2`) into `src/cbom_hlasm/generated/`
-- `make sample` — Scan `samples/paycrypt.hlasm` and validate the CycloneDX 1.6 CBOM output
-- `make sample-sarif` — Emit a SARIF 2.1.0 report for `samples/paycrypt.hlasm`
-- `make sample-markdown` — Emit a Markdown PQC readiness report for `samples/paycrypt.hlasm`
+- `make sample` — Scan `samples/paycrypt.hlasm` (with `samples/maclib`, `samples/cbom-hlasm.toml`, and `--csect-hierarchy`) and validate the CycloneDX 1.6 CBOM output
+- `make sample-sarif` — Emit a SARIF 2.1.0 report for the sample showcase (including policy overrides and audited suppressions)
+- `make sample-markdown` — Emit a Markdown PQC readiness report for the sample showcase
 - `make format` — Auto-fix lint issues and format with Ruff
 - `make lint` — Run `ruff check` and `ruff format --check`
 - `make typecheck` — Run `mypy` in strict mode

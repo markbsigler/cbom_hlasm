@@ -44,7 +44,8 @@ from cbom_hlasm.validation import validate_cyclonedx_cbom
 
 
 def test_sample_paycrypt() -> None:
-    sample = Path(__file__).resolve().parents[1] / "samples" / "paycrypt.hlasm"
+    samples_dir = Path(__file__).resolve().parents[1] / "samples"
+    sample = samples_dir / "paycrypt.hlasm"
     findings = scan_hlasm_file(sample)
     cbom = build_cyclonedx_cbom(findings, app_name="PAYROLL-CRYPTO")
 
@@ -68,6 +69,79 @@ def test_sample_paycrypt() -> None:
     assert app_ref not in comp_refs
     assert len(comp_refs) == len(set(comp_refs))
     assert cbom["dependencies"] == [{"ref": app_ref, "dependsOn": comp_refs}]
+
+
+def test_sample_showcase_full_coverage_copybook_config_and_listing() -> None:
+    samples_dir = Path(__file__).resolve().parents[1] / "samples"
+    sample = samples_dir / "paycrypt.hlasm"
+    maclib = samples_dir / "maclib"
+    cfg = load_policy_config(samples_dir / "cbom-hlasm.toml")
+
+    report = scan_paths([sample], copybook_paths=[maclib], config=cfg)
+    assert report.parse_errors == 0
+
+    cbom = build_cyclonedx_cbom(
+        report.findings,
+        app_name="PAYROLL-CRYPTO",
+        app_version="2.4.0",
+        metadata_properties=report.to_metadata_properties(),
+        include_csect_hierarchy=True,
+    )
+    assert validate_cyclonedx_cbom(cbom) == []
+
+    csects = {c["name"] for c in cbom["components"] if c["type"] == "library"}
+    assert csects == {"PAYCRYPT", "PAYPQC", "PAYTLS", "PAYLEG"}
+
+    assets = {
+        c["name"]: c for c in cbom["components"] if c["type"] == "cryptographic-asset"
+    }
+    for expected in (
+        "AES-128-CBC",
+        "AES-256-GCM",
+        "AES-256-CTR",
+        "SHA-512",
+        "SHA3-256",
+        "CMAC-AES-256",
+        "CPACF-TRNG",
+        "ECDSA-P384",
+        "ML-DSA-65 (CSNDDSG)",
+        "ML-KEM-768 (CSNFPKG)",
+        "AES-CBC (CSNBSAE)",
+        "AES-CBC (CSFPSKD)",
+        "ICSF-Key-Label (PAYROLL.MASTER.AES256.KEY)",
+        "RACF-R_datalib (IRRSDL00)",
+        "RACF-R_PKIServ (IRRSPX00)",
+        "System-SSL TLS 1.3 (GSK_PROTOCOL_TLSV1_3)",
+        "System-SSL TLS 1.0 (GSK_PROTOCOL_TLSV1_0)",
+        "zOS-AT-TLS (SIOCTTLSCTL)",
+        "CORP-AES-256-GCM",
+        "AESKEY",
+        "CBC_IV",
+        "CPY_SALT",
+        "DEA-CBC",
+    ):
+        assert expected in assets
+
+    # Verify all 7 policy rule IDs and the audited suppression are exercised
+    assessments = evaluate_findings(
+        report.findings, config=cfg, today=date(2026, 12, 11)
+    )
+    rule_ids = {a.rule_id for a in assessments}
+    assert rule_ids == set(PolicyRuleId)
+    suppressed = [a for a in assessments if a.suppressed]
+    assert len(suppressed) == 1
+    assert suppressed[0].finding.name == "DEA-CBC"
+    assert suppressed[0].finding.csect == "PAYLEG"
+
+    # Verify the ASMA90 SYSPRINT listing sample parses with zero errors
+    lst_report = scan_paths([samples_dir / "paycrypt.lst"])
+    assert lst_report.parse_errors == 0
+    lst_names = {f.name for f in lst_report.findings}
+    assert lst_names == {
+        "AES-256-CBC",
+        "AES-CBC (CSNBSAE)",
+        "ICSF-Key-Label (PAYROLL.LISTING.AES256.KEY)",
+    }
 
 
 def test_normalize_hlasm_comments_continuations_and_eof() -> None:
