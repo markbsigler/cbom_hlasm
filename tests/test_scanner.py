@@ -768,3 +768,25 @@ def test_review_fix2_cli_validate_handles_missing_jsonschema(
 
     assert exit_code == 3
     assert "jsonschema" in capsys.readouterr().err
+
+
+def test_review_fix3_iter_hlasm_files_prunes_hidden_directories(
+    tmp_path: Path,
+) -> None:
+    git_dir = tmp_path / ".git" / "logs"
+    git_dir.mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git_dir / "HEAD").write_text("0000 commit\n", encoding="utf-8")
+
+    venv_dir = tmp_path / ".venv" / "lib"
+    venv_dir.mkdir(parents=True)
+    (venv_dir / "vendor.s").write_text("         KMC   R2,R4\n", encoding="utf-8")
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    pds_member = src_dir / "PAYMOD"
+    pds_member.write_text("         KMC   R2,R4\n", encoding="utf-8")
+    (src_dir / ".hidden_member").write_text("         KMC   R2,R4\n", encoding="utf-8")
+
+    discovered = list(iter_hlasm_files([tmp_path], include_extensionless=True))
+    assert discovered == [pds_member]

@@ -1,6 +1,7 @@
 """High-level HLASM file and source scanning orchestration."""
 
 import logging
+import os
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -343,16 +344,20 @@ def iter_hlasm_files(
             msg = f"Target path does not exist: {target}"
             raise FileNotFoundError(msg)
         if target.is_dir():
-            for file_path in sorted(target.rglob("*")):
-                if not file_path.is_file() or file_path.name.startswith("."):
-                    continue
-                suffix = file_path.suffix.lower()
-                if suffix in normalized_exts or (
-                    include_extensionless
-                    and suffix == ""
-                    and _is_likely_text_file(file_path)
-                ):
-                    yield file_path
+            for root, dirnames, filenames in os.walk(target):
+                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+                root_path = Path(root)
+                for filename in sorted(filenames):
+                    if filename.startswith("."):
+                        continue
+                    file_path = root_path / filename
+                    suffix = file_path.suffix.lower()
+                    if suffix in normalized_exts or (
+                        include_extensionless
+                        and suffix == ""
+                        and _is_likely_text_file(file_path)
+                    ):
+                        yield file_path
         elif target.is_file():
             yield target
 
