@@ -137,13 +137,12 @@ def _load_copybook_symbols(
     encoding: str,
     source_format: SourceFormat,
     seen: set[Path],
-) -> tuple[SymbolContext, list[CryptoFinding], int]:
+) -> tuple[SymbolContext, list[tuple[Path, list[CryptoFinding], int]]]:
     """Pre-scan COPY members referenced by *normalized_text* and collect symbols."""
     merged = SymbolContext()
-    copy_findings: list[CryptoFinding] = []
-    parse_errors = 0
+    copy_results: list[tuple[Path, list[CryptoFinding], int]] = []
     if not copybook_paths:
-        return merged, copy_findings, parse_errors
+        return merged, copy_results
 
     for line in normalized_text.splitlines():
         match = _COPY_DIRECTIVE_RE.match(line)
@@ -162,41 +161,39 @@ def _load_copybook_symbols(
         norm_copy, copy_line_map = normalize_hlasm(
             raw_copy, source_format=source_format
         )
-        nested_syms, nested_findings, nested_errors = _load_copybook_symbols(
+        nested_syms, nested_results = _load_copybook_symbols(
             norm_copy,
             copybook_paths=copybook_paths,
             encoding=encoding,
             source_format=source_format,
             seen=seen,
         )
-        copy_findings.extend(nested_findings)
-        parse_errors += nested_errors
+        copy_results.extend(nested_results)
         copy_listener, copy_errors = _run_listener(
             norm_copy,
             copy_line_map,
             file_path=str(resolved),
             initial_symbols=nested_syms,
         )
-        parse_errors += copy_errors
 
         exported = copy_listener.export_symbols()
         merged.equ_symbols.update(exported.equ_symbols)
         merged.dc_rule_tokens.update(exported.dc_rule_tokens)
         merged.dc_ints.update(exported.dc_ints)
         merged.vcon_map.update(exported.vcon_map)
-        copy_findings.extend(copy_listener.findings)
+        copy_results.append((canonical, list(copy_listener.findings), copy_errors))
 
-    return merged, copy_findings, parse_errors
+    return merged, copy_results
 
 
-def _scan_source_with_errors(
+def _scan_source_detailed(
     raw_source: str,
     *,
     file_path: str = "<memory>",
     source_format: SourceFormat = SourceFormat.AUTO,
     copybook_paths: Sequence[Path] = (),
     encoding: str = "utf-8",
-) -> tuple[list[CryptoFinding], int]:
+) -> tuple[list[CryptoFinding], int, list[tuple[Path, list[CryptoFinding], int]]]:
     normalized_text, line_map = normalize_hlasm(raw_source, source_format=source_format)
 
     seen_copybooks: set[Path] = set()
@@ -205,7 +202,7 @@ def _scan_source_with_errors(
         if candidate.exists():
             seen_copybooks.add(candidate.resolve())
 
-    copy_symbols, copy_findings, copy_errors = _load_copybook_symbols(
+    copy_symbols, copy_results = _load_copybook_symbols(
         normalized_text,
         copybook_paths=copybook_paths,
         encoding=encoding,
@@ -218,7 +215,7 @@ def _scan_source_with_errors(
         file_path=file_path,
         initial_symbols=copy_symbols,
     )
-    return [*copy_findings, *listener.findings], copy_errors + parse_errors
+    return list(listener.findings), parse_errors, copy_results
 
 
 def scan_hlasm_source(
@@ -230,28 +227,33 @@ def scan_hlasm_source(
     encoding: str = "utf-8",
 ) -> list[CryptoFinding]:
     """Scan raw HLASM source text and return extracted cryptographic findings."""
-    findings, _ = _scan_source_with_errors(
+    own_findings, _, copy_results = _scan_source_detailed(
         raw_source,
         file_path=file_path,
         source_format=source_format,
         copybook_paths=copybook_paths,
         encoding=encoding,
     )
-    return findings
+    all_findings: list[CryptoFinding] = []
+    for _, cb_findings, _ in copy_results:
+        all_findings.extend(cb_findings)
+    all_findings.extend(own_findings)
+    return all_findings
 
 
-def _scan_file_with_errors(
+def _scan_file_worker(
     args: tuple[Path, str, SourceFormat, tuple[Path, ...]],
-) -> tuple[list[CryptoFinding], int]:
+) -> tuple[Path, list[CryptoFinding], int, list[tuple[Path, list[CryptoFinding], int]]]:
     path, encoding, source_format, copybook_paths = args
     raw_source = path.read_text(encoding=encoding, errors="replace")
-    return _scan_source_with_errors(
+    own_findings, parse_errors, copy_results = _scan_source_detailed(
         raw_source,
         file_path=str(path),
         source_format=source_format,
         copybook_paths=copybook_paths,
         encoding=encoding,
     )
+    return path.resolve(), own_findings, parse_errors, copy_results
 
 
 def scan_hlasm_file(
@@ -262,10 +264,14 @@ def scan_hlasm_file(
     copybook_paths: Sequence[Path] = (),
 ) -> list[CryptoFinding]:
     """Read and scan a single HLASM source file."""
-    findings, _ = _scan_file_with_errors(
+    _, own_findings, _, copy_results = _scan_file_worker(
         (path, encoding, source_format, tuple(copybook_paths))
     )
-    return findings
+    all_findings: list[CryptoFinding] = []
+    for _, cb_findings, _ in copy_results:
+        all_findings.extend(cb_findings)
+    all_findings.extend(own_findings)
+    return all_findings
 
 
 def scan_paths(  # noqa: PLR0913
@@ -293,19 +299,26 @@ def scan_paths(  # noqa: PLR0913
     cp_tuple = tuple(copybook_paths)
     tasks = [(path, encoding, source_format, cp_tuple) for path in files]
 
-    all_findings: list[CryptoFinding] = []
-    total_errors = 0
-
     if jobs > 1 and len(tasks) > 1:
         with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
-            for findings, err_count in pool.map(_scan_file_with_errors, tasks):
-                all_findings.extend(findings)
-                total_errors += err_count
+            raw_results = list(pool.map(_scan_file_worker, tasks))
     else:
-        for task in tasks:
-            findings, err_count = _scan_file_with_errors(task)
-            all_findings.extend(findings)
-            total_errors += err_count
+        raw_results = [_scan_file_worker(task) for task in tasks]
+
+    all_findings: list[CryptoFinding] = []
+    total_errors = 0
+    emitted_paths: set[Path] = set()
+
+    for canonical_path, own_findings, own_errors, copy_results in raw_results:
+        for cb_path, cb_findings, cb_errors in copy_results:
+            if cb_path not in emitted_paths:
+                emitted_paths.add(cb_path)
+                all_findings.extend(cb_findings)
+                total_errors += cb_errors
+        if canonical_path not in emitted_paths:
+            emitted_paths.add(canonical_path)
+            all_findings.extend(own_findings)
+            total_errors += own_errors
 
     unresolved = sum(1 for f in all_findings if f.unresolved)
     return ScanReport(

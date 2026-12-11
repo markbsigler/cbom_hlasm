@@ -790,3 +790,38 @@ def test_review_fix3_iter_hlasm_files_prunes_hidden_directories(
 
     discovered = list(iter_hlasm_files([tmp_path], include_extensionless=True))
     assert discovered == [pds_member]
+
+
+def test_review_fix4_copybook_dedup_and_occurrence_dedup(tmp_path: Path) -> None:
+    maclib = tmp_path / "maclib"
+    maclib.mkdir()
+    (maclib / "SHARED.cpy").write_text(
+        "AES_KEY  DC    XL16'00112233445566778899AABBCCDDEEFF'\n"
+        "         CALL  (UNCLOSED\n",
+        encoding="utf-8",
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    for idx in range(3):
+        (src / f"mod{idx}.hlasm").write_text(
+            "         COPY  SHARED\n         LHI   R0,2\n         KIMD  R2,R4\n",
+            encoding="utf-8",
+        )
+
+    # Multi-file scan with external copybook dir emits SHARED findings/errors once
+    ext_report = scan_paths([src], copybook_paths=[maclib], jobs=2)
+    key_findings = [f for f in ext_report.findings if f.name == "AES_KEY"]
+    assert len(key_findings) == 1
+    assert ext_report.parse_errors == 1
+
+    # Scanning parent dir (which also contains maclib/SHARED.cpy) still emits once
+    tree_report = scan_paths([tmp_path], copybook_paths=[maclib])
+    assert sum(1 for f in tree_report.findings if f.name == "AES_KEY") == 1
+    assert tree_report.parse_errors == 1
+
+    # Direct build_cyclonedx_cbom also deduplicates identical occurrences
+    dup_finding = key_findings[0]
+    cbom = build_cyclonedx_cbom([dup_finding, dup_finding])
+    assert len(cbom["components"]) == 1
+    assert len(cbom["components"][0]["evidence"]["occurrences"]) == 1

@@ -207,7 +207,24 @@ def _merge_component(
     finding: CryptoFinding,
     occurrence: OccurrenceDict,
 ) -> None:
-    existing["evidence"]["occurrences"].append(occurrence)
+    occurrences = existing["evidence"]["occurrences"]
+    occ_sig = (
+        occurrence.get("location"),
+        occurrence.get("line"),
+        occurrence.get("symbol"),
+        occurrence.get("additionalContext"),
+    )
+    existing_sigs = {
+        (
+            o.get("location"),
+            o.get("line"),
+            o.get("symbol"),
+            o.get("additionalContext"),
+        )
+        for o in occurrences
+    }
+    if occ_sig not in existing_sigs:
+        occurrences.append(occurrence)
 
     if finding.asset_type is AssetType.ALGORITHM and finding.crypto_functions:
         algo = existing["cryptoProperties"].get("algorithmProperties")
