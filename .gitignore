@@ -15,4 +15,5 @@ coverage.xml
 src/cbom_hlasm/generated/*
 !src/cbom_hlasm/generated/__init__.py
 *.cbom.json
+!samples/paycrypt.cbom.json
 

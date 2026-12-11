@@ -32,16 +32,19 @@ check: lint typecheck test
 sample:
 	uv run cbom-hlasm samples/paycrypt.hlasm -I samples/maclib \
 		--config samples/cbom-hlasm.toml --csect-hierarchy \
-		--app-name PAYROLL-CRYPTO --app-version 2.4.0 --validate
+		--app-name PAYROLL-CRYPTO --app-version 2.4.0 --validate \
+		-o samples/paycrypt.cbom.json
 
 sample-sarif:
 	uv run cbom-hlasm samples/paycrypt.hlasm -I samples/maclib \
-		--config samples/cbom-hlasm.toml --output-format sarif
+		--config samples/cbom-hlasm.toml --output-format sarif \
+		-o samples/paycrypt.sarif.json
 
 sample-markdown:
 	uv run cbom-hlasm samples/paycrypt.hlasm -I samples/maclib \
 		--config samples/cbom-hlasm.toml --app-name PAYROLL-CRYPTO \
-		--output-format markdown
+		--output-format markdown \
+		-o samples/paycrypt.md
 
 clean:
 	rm -rf build dist *.egg-info .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov coverage.xml
