@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cbom-hlasm"
+version = "0.1.0"
+description = "ANTLR4-based static scanner generating CycloneDX 1.6 CBOMs from IBM HLASM source code"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "antlr4-python3-runtime==4.13.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "antlr4-tools>=0.2.1",
+    "pytest>=8.0",
+]
+
+[project.scripts]
+cbom-hlasm = "cbom_hlasm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

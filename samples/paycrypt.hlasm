@@ -1,0 +1,17 @@
+*---------------------------------------------------------------------* 00010000
+* SAMPLE PAYROLL ENCRYPTION MODULE                                    * 00020000
+*---------------------------------------------------------------------* 00030000
+PAYCRYPT CSECT                                                          00040000
+AES128C  EQU   18                  AES-128-CBC FUNCTION CODE            00050000
+         LA    R0,AES128C          SET CPACF AES-128-CBC FUNCTION CODE  00060000
+         LA    R1,PARMBLK          LOAD PARAMETER BLOCK ADDRESS         00070000
+         KMC   R2,R4               ENCRYPT PAYLOAD BUFFER               00080000
+         LHI   R0,3                SET CPACF SHA-512 FUNCTION CODE      00090000
+         KLMD  R6,R8               FINALIZE SHA-512 MESSAGE DIGEST      00100000
+         CALL  CSNBHMAC,(RETCD,RSNCD,EXITLEN,EXITDATA,RULECNT,         X00110000
+               RULEARY,KEYID,TEXTLEN,TEXT,CHAINLEN,CHAINDAT,MACLEN,    X00120000
+               MACVAL),VL                                               00130000
+         CALL  IRRSEQ00,(WORKA,ALET,SAF_RC,ALET,RACF_RC,ALET,RACF_RSN, X00140000
+               FUNC,OPTION,RINGNAME),VL                                 00150000
+AESKEY   DC    XL16'00112233445566778899AABBCCDDEEFF'                   00160000
+         END   PAYCRYPT                                                 00170000
