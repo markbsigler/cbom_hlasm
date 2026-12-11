@@ -74,6 +74,15 @@ class LogicalLine:
 
 
 @dataclass(frozen=True, slots=True)
+class CipherSuiteSpec:
+    """TLS/SSL cipher suite metadata for CycloneDX protocolProperties.cipherSuites."""
+
+    name: str
+    identifiers: tuple[str, ...]
+    weak: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class CryptoFinding:
     asset_type: AssetType
     name: str
@@ -89,7 +98,11 @@ class CryptoFinding:
     crypto_functions: tuple[str, ...] = ()
     material_type: MaterialType | None = None
     material_size_bits: int | None = None
+    material_id: str | None = None
+    material_state: str | None = None
+    secured_by_mechanism: str | None = None
     protocol_version: str | None = None
+    cipher_suites: tuple[CipherSuiteSpec, ...] = ()
     csect: str | None = None
     unresolved: bool = False
     properties: tuple[tuple[str, str], ...] = ()

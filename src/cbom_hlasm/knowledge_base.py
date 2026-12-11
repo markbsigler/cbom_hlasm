@@ -9,6 +9,7 @@ from typing import Final
 from .models import (
     AssetType,
     CipherMode,
+    CipherSuiteSpec,
     CryptoPrimitive,
     ExecutionEnvironment,
     MaterialType,
@@ -1327,6 +1328,13 @@ def _build_icsf_catalog() -> Mapping[str, IcsfServiceSpec]:
             CryptoPrimitive.BLOCK_CIPHER,
             ("encrypt", "decrypt"),
         ),
+        ("KGN2", "ICSF-Key-Generate2", CryptoPrimitive.OTHER, ("keygen",)),
+        ("DKM", "ICSF-Diversified-Key-Gen", CryptoPrimitive.KDF, ("keyderive",)),
+        ("KTB2", "ICSF-Key-Token-Build2", CryptoPrimitive.OTHER, ("keygen",)),
+        ("KRC2", "ICSF-CKDS-Key-Record-Create2", CryptoPrimitive.OTHER, ("other",)),
+        ("KRR2", "ICSF-CKDS-Key-Record-Read2", CryptoPrimitive.OTHER, ("other",)),
+        ("KYT", "ICSF-Key-Test", CryptoPrimitive.OTHER, ("other",)),
+        ("KYT2", "ICSF-Key-Test2", CryptoPrimitive.OTHER, ("other",)),
     ]
     for suffix, name, primitive, funcs in cca_symmetric:
         catalog[f"CSNB{suffix}"] = IcsfServiceSpec(
@@ -1569,12 +1577,152 @@ ICSF_RULE_KEYWORDS: Final[Mapping[str, CpacfSpec]] = MappingProxyType(
             classical_security_level=112,
             nist_quantum_security_level=0,
         ),
+        "RSA-1024": CpacfSpec(
+            "RSA-1024",
+            CryptoPrimitive.PKE,
+            None,
+            (),
+            parameter_set_id="1024",
+            oid="1.2.840.113549.1.1.1",
+            classical_security_level=80,
+            nist_quantum_security_level=0,
+        ),
+        "RSA-2048": CpacfSpec(
+            "RSA-2048",
+            CryptoPrimitive.PKE,
+            None,
+            (),
+            parameter_set_id="2048",
+            oid="1.2.840.113549.1.1.1",
+            classical_security_level=112,
+            nist_quantum_security_level=0,
+        ),
+        "RSA-4096": CpacfSpec(
+            "RSA-4096",
+            CryptoPrimitive.PKE,
+            None,
+            (),
+            parameter_set_id="4096",
+            oid="1.2.840.113549.1.1.1",
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
         "ECDSA": CpacfSpec(
             "ECDSA",
             CryptoPrimitive.SIGNATURE,
             None,
             (),
             classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "NIST-P256": CpacfSpec(
+            "ECDSA-P256",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="256",
+            curve="secp256r1",
+            oid="1.2.840.10045.3.1.7",
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "NIST-P384": CpacfSpec(
+            "ECDSA-P384",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="384",
+            curve="secp384r1",
+            oid="1.3.132.0.34",
+            classical_security_level=192,
+            nist_quantum_security_level=0,
+        ),
+        "NIST-P521": CpacfSpec(
+            "ECDSA-P521",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="521",
+            curve="secp521r1",
+            oid="1.3.132.0.35",
+            classical_security_level=256,
+            nist_quantum_security_level=0,
+        ),
+        "BP-P256": CpacfSpec(
+            "ECDSA-BrainpoolP256r1",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="256",
+            curve="brainpoolP256r1",
+            oid="1.3.36.3.3.2.8.1.1.7",
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "BP-P384": CpacfSpec(
+            "ECDSA-BrainpoolP384r1",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="384",
+            curve="brainpoolP384r1",
+            oid="1.3.36.3.3.2.8.1.1.11",
+            classical_security_level=192,
+            nist_quantum_security_level=0,
+        ),
+        "BP-P512": CpacfSpec(
+            "ECDSA-BrainpoolP512r1",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="512",
+            curve="brainpoolP512r1",
+            oid="1.3.36.3.3.2.8.1.1.13",
+            classical_security_level=256,
+            nist_quantum_security_level=0,
+        ),
+        "ED25519": CpacfSpec(
+            "Ed25519",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="255",
+            curve="edwards25519",
+            oid="1.3.101.112",
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "ED448": CpacfSpec(
+            "Ed448",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            (),
+            parameter_set_id="448",
+            curve="edwards448",
+            oid="1.3.101.113",
+            classical_security_level=224,
+            nist_quantum_security_level=0,
+        ),
+        "X25519": CpacfSpec(
+            "X25519",
+            CryptoPrimitive.KEY_AGREE,
+            None,
+            ("keyderive",),
+            parameter_set_id="255",
+            curve="curve25519",
+            oid="1.3.101.110",
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "X448": CpacfSpec(
+            "X448",
+            CryptoPrimitive.KEY_AGREE,
+            None,
+            ("keyderive",),
+            parameter_set_id="448",
+            curve="curve448",
+            oid="1.3.101.111",
+            classical_security_level=224,
             nist_quantum_security_level=0,
         ),
         "ML-DSA-44": CpacfSpec(
@@ -1659,6 +1807,186 @@ ICSF_RULE_MODES: Final[Mapping[str, CipherMode]] = MappingProxyType(
     }
 )
 
+# ICSF RULEARY padding keywords -> CycloneDX 1.6 algorithmProperties.padding enum
+ICSF_RULE_PADDINGS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "PKCS-PAD": "pkcs7",
+        "PKCS-1.2": "pkcs1v15",
+        "PKCS-PSS": "other",
+        "OAEP": "oaep",
+        "PKCSOAEP": "oaep",
+        "ZERO-PAD": "other",
+        "ISO-9796": "other",
+        "NONE": "raw",
+    }
+)
+
+# ICSF symmetric key-length rule keywords -> (parameter_set_id, classical_bits, nist_q)
+ICSF_RULE_KEY_SIZES: Final[Mapping[str, tuple[str, int, int]]] = MappingProxyType(
+    {
+        "KEYLN16": ("128", 128, 1),
+        "KEYLN24": ("192", 192, 1),
+        "KEYLN32": ("256", 256, 5),
+    }
+)
+
+# ICSF PKCS#11 mechanism constants (CKM_*)
+PKCS11_MECHANISMS: Final[Mapping[str, CpacfSpec]] = MappingProxyType(
+    {
+        "CKM_AES_GCM": CpacfSpec(
+            "AES-GCM",
+            CryptoPrimitive.AE,
+            CipherMode.GCM,
+            ("encrypt", "decrypt"),
+            classical_security_level=128,
+            nist_quantum_security_level=1,
+        ),
+        "CKM_AES_CBC": CpacfSpec(
+            "AES-CBC",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.CBC,
+            ("encrypt", "decrypt"),
+            classical_security_level=128,
+            nist_quantum_security_level=1,
+        ),
+        "CKM_AES_CBC_PAD": CpacfSpec(
+            "AES-CBC",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.CBC,
+            ("encrypt", "decrypt"),
+            classical_security_level=128,
+            nist_quantum_security_level=1,
+        ),
+        "CKM_AES_ECB": CpacfSpec(
+            "AES-ECB",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.ECB,
+            ("encrypt", "decrypt"),
+            classical_security_level=128,
+            nist_quantum_security_level=1,
+        ),
+        "CKM_DES3_CBC": CpacfSpec(
+            "3DES-CBC",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.CBC,
+            ("encrypt", "decrypt"),
+            parameter_set_id="168",
+            oid="1.2.840.113549.3.7",
+            classical_security_level=112,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_SHA_1": CpacfSpec(
+            "SHA-1",
+            CryptoPrimitive.HASH,
+            None,
+            ("digest",),
+            parameter_set_id="160",
+            oid="1.3.14.3.2.26",
+            classical_security_level=80,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_SHA256": CpacfSpec(
+            "SHA-256",
+            CryptoPrimitive.HASH,
+            None,
+            ("digest",),
+            parameter_set_id="256",
+            oid="2.16.840.1.101.3.4.2.1",
+            classical_security_level=128,
+            nist_quantum_security_level=2,
+        ),
+        "CKM_SHA384": CpacfSpec(
+            "SHA-384",
+            CryptoPrimitive.HASH,
+            None,
+            ("digest",),
+            parameter_set_id="384",
+            oid="2.16.840.1.101.3.4.2.2",
+            classical_security_level=192,
+            nist_quantum_security_level=4,
+        ),
+        "CKM_SHA512": CpacfSpec(
+            "SHA-512",
+            CryptoPrimitive.HASH,
+            None,
+            ("digest",),
+            parameter_set_id="512",
+            oid="2.16.840.1.101.3.4.2.3",
+            classical_security_level=256,
+            nist_quantum_security_level=5,
+        ),
+        "CKM_SHA256_HMAC": CpacfSpec(
+            "HMAC-SHA-256",
+            CryptoPrimitive.MAC,
+            None,
+            ("tag",),
+            parameter_set_id="256",
+            oid="1.2.840.113549.2.9",
+            classical_security_level=128,
+            nist_quantum_security_level=2,
+        ),
+        "CKM_RSA_PKCS": CpacfSpec(
+            "RSA",
+            CryptoPrimitive.PKE,
+            None,
+            ("encrypt", "decrypt"),
+            oid="1.2.840.113549.1.1.1",
+            classical_security_level=112,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_RSA_PKCS_OAEP": CpacfSpec(
+            "RSA-OAEP",
+            CryptoPrimitive.PKE,
+            None,
+            ("encrypt", "decrypt"),
+            oid="1.2.840.113549.1.1.7",
+            classical_security_level=112,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_RSA_PKCS_PSS": CpacfSpec(
+            "RSA-PSS",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            ("sign", "verify"),
+            oid="1.2.840.113549.1.1.10",
+            classical_security_level=112,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_ECDSA": CpacfSpec(
+            "ECDSA",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            ("sign", "verify"),
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_ECDH1_DERIVE": CpacfSpec(
+            "ECDH",
+            CryptoPrimitive.KEY_AGREE,
+            None,
+            ("keyderive",),
+            classical_security_level=128,
+            nist_quantum_security_level=0,
+        ),
+        "CKM_ML_DSA": CpacfSpec(
+            "ML-DSA",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            ("sign", "verify"),
+            classical_security_level=192,
+            nist_quantum_security_level=3,
+        ),
+        "CKM_ML_KEM": CpacfSpec(
+            "ML-KEM",
+            CryptoPrimitive.KEM,
+            None,
+            ("encapsulate", "decapsulate"),
+            classical_security_level=192,
+            nist_quantum_security_level=3,
+        ),
+    }
+)
+
 RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
     {
         "IRRSDL00": RacfServiceSpec(
@@ -1666,6 +1994,12 @@ RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
         ),
         "IRRSDL64": RacfServiceSpec(
             "RACF-R_datalib (IRRSDL64)", MaterialType.OTHER, "key-ring"
+        ),
+        "IRRSID00": RacfServiceSpec(
+            "RACF-R_datalib-Ext (IRRSID00)", MaterialType.OTHER, "key-ring"
+        ),
+        "IRRSIA00": RacfServiceSpec(
+            "RACF-R_Initacee (IRRSIA00)", MaterialType.CREDENTIAL, "init-acee"
         ),
         "IRRSEQ00": RacfServiceSpec(
             "RACF-R_admin (IRRSEQ00)", MaterialType.CREDENTIAL, "racf-admin"
@@ -1676,6 +2010,12 @@ RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
         "IRRSPX64": RacfServiceSpec(
             "RACF-R_PKIServ (IRRSPX64)", MaterialType.OTHER, "pki-service"
         ),
+        "IRRSPK00": RacfServiceSpec(
+            "RACF-R_PKIServ-PKCS7 (IRRSPK00)", MaterialType.OTHER, "pki-service"
+        ),
+        "IRRSPK64": RacfServiceSpec(
+            "RACF-R_PKIServ-PKCS7 (IRRSPK64)", MaterialType.OTHER, "pki-service"
+        ),
         "IRRSGS00": RacfServiceSpec(
             "RACF-R_gensec (IRRSGS00)", MaterialType.CREDENTIAL, "gensec"
         ),
@@ -1684,6 +2024,97 @@ RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
         ),
     }
 )
+
+# z/OS AT-TLS TCP/IP ioctl and control constants
+ATTLS_SYMBOLS: Final[frozenset[str]] = frozenset(
+    {
+        "SIOCTTLSCTL",
+        "TTLS_INIT_CONNECTION",
+        "TTLS_QUERY_ONLY",
+        "TTLS_STOP_CONNECTION",
+        "TTLS_RESET_CIPHER",
+        "TTLS_RESET_SESSION",
+    }
+)
+
+# IBM System SSL 2-char (GSK_V3_CIPHER_SPECS) and 4-char (GSK_V3_CIPHER_SPECS_EXPANDED)
+GSK_CIPHER_SUITES_2CHAR: Final[Mapping[str, CipherSuiteSpec]] = MappingProxyType(
+    {
+        "00": CipherSuiteSpec("TLS_NULL_WITH_NULL_NULL", ("0x00", "0x00"), weak=True),
+        "01": CipherSuiteSpec("TLS_RSA_WITH_NULL_MD5", ("0x00", "0x01"), weak=True),
+        "02": CipherSuiteSpec("TLS_RSA_WITH_NULL_SHA", ("0x00", "0x02"), weak=True),
+        "04": CipherSuiteSpec("TLS_RSA_WITH_RC4_128_MD5", ("0x00", "0x04"), weak=True),
+        "05": CipherSuiteSpec("TLS_RSA_WITH_RC4_128_SHA", ("0x00", "0x05"), weak=True),
+        "09": CipherSuiteSpec("TLS_RSA_WITH_DES_CBC_SHA", ("0x00", "0x09"), weak=True),
+        "0A": CipherSuiteSpec(
+            "TLS_RSA_WITH_3DES_EDE_CBC_SHA", ("0x00", "0x0A"), weak=True
+        ),
+        "2F": CipherSuiteSpec(
+            "TLS_RSA_WITH_AES_128_CBC_SHA", ("0x00", "0x2F"), weak=True
+        ),
+        "35": CipherSuiteSpec(
+            "TLS_RSA_WITH_AES_256_CBC_SHA", ("0x00", "0x35"), weak=True
+        ),
+        "3C": CipherSuiteSpec("TLS_RSA_WITH_AES_128_CBC_SHA256", ("0x00", "0x3C")),
+        "3D": CipherSuiteSpec("TLS_RSA_WITH_AES_256_CBC_SHA256", ("0x00", "0x3D")),
+        "9C": CipherSuiteSpec("TLS_RSA_WITH_AES_128_GCM_SHA256", ("0x00", "0x9C")),
+        "9D": CipherSuiteSpec("TLS_RSA_WITH_AES_256_GCM_SHA384", ("0x00", "0x9D")),
+    }
+)
+
+GSK_CIPHER_SUITES_4CHAR: Final[Mapping[str, CipherSuiteSpec]] = MappingProxyType(
+    {
+        **{f"00{code}": spec for code, spec in GSK_CIPHER_SUITES_2CHAR.items()},
+        "1301": CipherSuiteSpec("TLS_AES_128_GCM_SHA256", ("0x13", "0x01")),
+        "1302": CipherSuiteSpec("TLS_AES_256_GCM_SHA384", ("0x13", "0x02")),
+        "1303": CipherSuiteSpec("TLS_CHACHA20_POLY1305_SHA256", ("0x13", "0x03")),
+        "C013": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", ("0xC0", "0x13"), weak=True
+        ),
+        "C014": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", ("0xC0", "0x14"), weak=True
+        ),
+        "C027": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256", ("0xC0", "0x27")
+        ),
+        "C028": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384", ("0xC0", "0x28")
+        ),
+        "C02B": CipherSuiteSpec(
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", ("0xC0", "0x2B")
+        ),
+        "C02C": CipherSuiteSpec(
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", ("0xC0", "0x2C")
+        ),
+        "C02F": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", ("0xC0", "0x2F")
+        ),
+        "C030": CipherSuiteSpec(
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", ("0xC0", "0x30")
+        ),
+    }
+)
+
+
+def parse_gsk_cipher_specs(
+    spec_str: str, *, expanded: bool = False
+) -> tuple[CipherSuiteSpec, ...]:
+    """Parse IBM System SSL 2-char or 4-char concatenated hex cipher spec strings."""
+    cleaned = spec_str.strip().upper()
+    if not cleaned or not re.fullmatch(r"[0-9A-F]+", cleaned):
+        return ()
+    step = 4 if expanded else 2
+    if len(cleaned) % step != 0:
+        return ()
+    table = GSK_CIPHER_SUITES_4CHAR if expanded else GSK_CIPHER_SUITES_2CHAR
+    suites: list[CipherSuiteSpec] = []
+    for idx in range(0, len(cleaned), step):
+        code = cleaned[idx : idx + step]
+        spec = table.get(code)
+        if spec is not None and spec not in suites:
+            suites.append(spec)
+    return tuple(suites)
+
 
 GSK_TLS_VERSION_TOKENS: Final[Mapping[str, str]] = MappingProxyType(
     {

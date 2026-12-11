@@ -171,7 +171,11 @@ def test_cpacf_decrypt_modifier_bit_and_xts_schema_compliance() -> None:
     cbom = build_cyclonedx_cbom(findings)
     assert validate_cyclonedx_cbom(cbom) == []
     # Merged AES-128-CBC component aggregates both encrypt and decrypt functions
-    aes_cbc = next(c for c in cbom["components"] if c["name"] == "AES-128-CBC")
+    aes_cbc = next(
+        c
+        for c in cbom["components"]
+        if c["type"] == "cryptographic-asset" and c["name"] == "AES-128-CBC"
+    )
     assert aes_cbc["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"] == [
         "encrypt",
         "decrypt",
@@ -324,6 +328,7 @@ def test_phase3_icsf_ruleary_pqc_and_csect_attribution() -> None:
     assert all(
         "CSECT=PQCSVC" in occ.get("additionalContext", "")
         for comp in cbom["components"]
+        if comp["type"] == "cryptographic-asset"
         for occ in comp["evidence"]["occurrences"]
     )
 
@@ -392,7 +397,11 @@ def test_phase3_hardcoded_material_heuristics_and_bit_size() -> None:
 
     cbom = build_cyclonedx_cbom(findings)
     assert validate_cyclonedx_cbom(cbom) == []
-    aes_key_comp = next(c for c in cbom["components"] if c["name"] == "AES_KEY")
+    aes_key_comp = next(
+        c
+        for c in cbom["components"]
+        if c["type"] == "cryptographic-asset" and c["name"] == "AES_KEY"
+    )
     assert (
         aes_key_comp["cryptoProperties"]["relatedCryptoMaterialProperties"]["size"]
         == 256
@@ -493,6 +502,7 @@ def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
     assert len(cbom["components"]) == 1
     comp = cbom["components"][0]
     assert comp["bom-ref"] == "crypto-id-2"
+    assert comp["type"] == "cryptographic-asset"
     assert len(comp["evidence"]["occurrences"]) == 2
     assert cbom["dependencies"] == [{"ref": "app-id-1", "dependsOn": ["crypto-id-2"]}]
 
@@ -824,7 +834,9 @@ def test_review_fix4_copybook_dedup_and_occurrence_dedup(tmp_path: Path) -> None
     dup_finding = key_findings[0]
     cbom = build_cyclonedx_cbom([dup_finding, dup_finding])
     assert len(cbom["components"]) == 1
-    assert len(cbom["components"][0]["evidence"]["occurrences"]) == 1
+    first_comp = cbom["components"][0]
+    assert first_comp["type"] == "cryptographic-asset"
+    assert len(first_comp["evidence"]["occurrences"]) == 1
 
 
 def test_review_fix5_oilh_la_expressions_and_volatile_clobbering() -> None:
@@ -947,3 +959,97 @@ def test_review_fix7_ecc_csndedh_and_pckmo_classified_quantum_vulnerable() -> No
     # Symmetric AES-256 PCKMO remains approved
     assert assessments["PCKMO-AES-256-KeyWrap"].rule_id is PolicyRuleId.APPROVED
     assert assessments["PCKMO-AES-256-KeyWrap"].risk is RiskLevel.LOW
+
+
+def test_phase5_ssl_cipher_suites_icsf_padding_curves_key_labels_and_hierarchy() -> (
+    None
+):
+    source = "\n".join(
+        [
+            "SSLMOD   CSECT",
+            "GOODCIPH DC    C'13011302C02F'",
+            "WEAKCIPH DC    C'352F0A05'",
+            "         CALL  gsk_attribute_set_buffer,"
+            "(ENVH,GSK_V3_CIPHER_SPECS_EXPANDED,GOODCIPH)",
+            "         CALL  gsk_attribute_set_buffer,"
+            "(ENVH,GSK_V3_CIPHER_SPECS,WEAKCIPH)",
+            "         CALL  BPX1IOC,(FD,SIOCTTLSCTL,LEN,PARM)",
+            "KEYMOD   CSECT",
+            "AESRULE  DC    CL8'AES     ',CL8'CBC     ',CL8'PKCS-PAD',CL8'KEYLN32 '",
+            "ECCRULE  DC    CL8'NIST-P384'",
+            "PAYKEYL  DC    CL64'PROD.PAY.AES256.KEY'",
+            "SIGKEYL  DC    CL64'PROD.PAY.ECDSA.P384'",
+            "         CALL  CSNBSAE,(RC,RSN,EXL,EXD,RCNT,AESRULE,PAYKEYL)",
+            "         CALL  CSNDDSG,(RC,RSN,EXL,EXD,RCNT,ECCRULE,SIGKEYL)",
+            "         CALL  CSFPSKE,(RC,RSN,CKM_AES_CBC_PAD)",
+            "         CALL  CSNBKGN2,(RC,RSN)",
+            "         CALL  IRRSPK00,(RC,RSN)",
+            "         END   SSLMOD",
+        ]
+    )
+    findings = scan_hlasm_source(source, source_format=SourceFormat.FREE)
+    by_name = {f.name: f for f in findings}
+
+    # ICSF padding, key size, curve, PKCS#11 CKM_*, and extra CCA/RACF services
+    aes = by_name["AES-256-CBC (CSNBSAE)"]
+    assert aes.parameter_set_id == "256"
+    assert aes.padding == "pkcs7"
+    assert aes.classical_security_level == 256
+    assert aes.nist_quantum_security_level == 5
+
+    ecdsa = by_name["ECDSA-P384 (CSNDDSG)"]
+    assert ecdsa.curve == "secp384r1"
+    assert ecdsa.nist_quantum_security_level == 0
+
+    pkcs11 = by_name["AES-CBC (CSFPSKE)"]
+    assert pkcs11.padding == "pkcs7"
+    assert "ICSF-Key-Generate2" in by_name
+    assert "RACF-R_PKIServ-PKCS7 (IRRSPK00)" in by_name
+    assert "zOS-AT-TLS (SIOCTTLSCTL)" in by_name
+
+    # ICSF CKDS & PKDS key labels emitted as HSM-backed active related-crypto-material
+    ckds_lbl = by_name["ICSF-Key-Label (PROD.PAY.AES256.KEY)"]
+    assert ckds_lbl.material_id == "PROD.PAY.AES256.KEY"
+    assert ckds_lbl.material_state == "active"
+    assert ckds_lbl.secured_by_mechanism == "HSM"
+    assert ("cbom:hlasm:key-store", "CKDS") in ckds_lbl.properties
+
+    pkds_lbl = by_name["ICSF-Key-Label (PROD.PAY.ECDSA.P384)"]
+    assert pkds_lbl.secured_by_mechanism == "HSM"
+    assert ("cbom:hlasm:key-store", "PKDS") in pkds_lbl.properties
+
+    # System SSL cipher suites parsed & weak suite flagged as CRITICAL
+    good_ssl = by_name["System-SSL (GSK_V3_CIPHER_SPECS_EXPANDED)"]
+    assert [cs.name for cs in good_ssl.cipher_suites] == [
+        "TLS_AES_128_GCM_SHA256",
+        "TLS_AES_256_GCM_SHA384",
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+    ]
+    weak_ssl = by_name["System-SSL (GSK_V3_CIPHER_SPECS)"]
+    assert any(
+        cs.name == "TLS_RSA_WITH_3DES_EDE_CBC_SHA" for cs in weak_ssl.cipher_suites
+    )
+
+    assessments = {a.finding.name: a for a in evaluate_findings(findings)}
+    assert assessments["System-SSL (GSK_V3_CIPHER_SPECS)"].risk is RiskLevel.CRITICAL
+    assert (
+        assessments["System-SSL (GSK_V3_CIPHER_SPECS)"].rule_id
+        is PolicyRuleId.WEAK_ALGORITHM
+    )
+    assert assessments["System-SSL (GSK_V3_CIPHER_SPECS_EXPANDED)"].risk is (
+        RiskLevel.LOW
+    )
+    assert assessments["ICSF-Key-Label (PROD.PAY.AES256.KEY)"].risk is RiskLevel.LOW
+
+    # CycloneDX 1.6 schema validation with CSECT hierarchy + cipherSuites + securedBy
+    cbom = build_cyclonedx_cbom(findings, include_csect_hierarchy=True)
+    assert validate_cyclonedx_cbom(cbom) == []
+
+    csect_comps = [c for c in cbom["components"] if c["type"] == "library"]
+    assert {c["name"] for c in csect_comps} == {"SSLMOD", "KEYMOD"}
+    dep_map = {d["ref"]: d["dependsOn"] for d in cbom["dependencies"]}
+    app_ref = cbom["metadata"]["component"]["bom-ref"]
+    assert "csect-SSLMOD" in dep_map[app_ref]
+    assert "csect-KEYMOD" in dep_map[app_ref]
+    assert dep_map["csect-SSLMOD"]
+    assert dep_map["csect-KEYMOD"]

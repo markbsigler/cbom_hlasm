@@ -122,6 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include low-risk inventory entries when emitting SARIF output",
     )
     parser.add_argument(
+        "--csect-hierarchy",
+        action="store_true",
+        help="Emit CSECT library components and app->CSECT->asset dependencies",
+    )
+    parser.add_argument(
         "--merge",
         action="store_true",
         help="Merge multiple existing CycloneDX 1.6 CBOM JSON files into one CBOM",
@@ -227,6 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             app_name=args.app_name,
             app_version=args.app_version,
             metadata_properties=report.to_metadata_properties(),
+            include_csect_hierarchy=args.csect_hierarchy,
         )
         if args.validate:
             rc = _validate_cbom_or_report(cbom)

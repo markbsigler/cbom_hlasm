@@ -181,6 +181,8 @@ def _load_copybook_symbols(
         merged.dc_rule_tokens.update(exported.dc_rule_tokens)
         merged.dc_ints.update(exported.dc_ints)
         merged.vcon_map.update(exported.vcon_map)
+        merged.dc_strings.update(exported.dc_strings)
+        merged.dc_key_labels.update(exported.dc_key_labels)
         copy_results.append((canonical, list(copy_listener.findings), copy_errors))
 
     return merged, copy_results

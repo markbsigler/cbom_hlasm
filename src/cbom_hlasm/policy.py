@@ -109,6 +109,23 @@ def _evaluate_critical(finding: CryptoFinding) -> PolicyAssessment | None:
             recommendation="Upgrade System SSL configuration to TLS 1.3 (or TLS 1.2).",
         )
 
+    weak_suites = [cs.name for cs in finding.cipher_suites if cs.weak]
+    if finding.asset_type is AssetType.PROTOCOL and weak_suites:
+        return PolicyAssessment(
+            finding=finding,
+            rule_id=PolicyRuleId.WEAK_ALGORITHM,
+            risk=RiskLevel.CRITICAL,
+            quantum_status="broken",
+            message=(
+                f"Weak TLS/SSL cipher suites ({', '.join(weak_suites)}) "
+                f"configured by {finding.name}."
+            ),
+            recommendation=(
+                "Restrict System SSL cipher specs to TLS 1.3 or ECDHE-AEAD suites "
+                "(e.g. 1301, 1302, C02F, C030)."
+            ),
+        )
+
     if finding.asset_type is AssetType.ALGORITHM and _is_broken_algorithm(finding):
         return PolicyAssessment(
             finding=finding,

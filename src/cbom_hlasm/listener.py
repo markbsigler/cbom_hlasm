@@ -15,22 +15,28 @@ from ._expr import (
 from .generated.HLASMCryptoListener import HLASMCryptoListener
 from .generated.HLASMCryptoParser import HLASMCryptoParser
 from .knowledge_base import (
+    ATTLS_SYMBOLS,
     CPACF_DEFAULTS,
     CPACF_FUNCTION_CODES,
     DC_VALUE_OPERAND_RE,
     GSK_SYMBOL_RE,
+    ICSF_RULE_KEY_SIZES,
     ICSF_RULE_KEYWORDS,
     ICSF_RULE_MODES,
+    ICSF_RULE_PADDINGS,
     ICSF_SERVICES,
     KEY_MATERIAL_LABEL_RE,
     NON_MATERIAL_LABEL_SUFFIX_RE,
+    PKCS11_MECHANISMS,
     RACF_SERVICES,
     CpacfSpec,
     classify_gsk_symbol,
+    parse_gsk_cipher_specs,
 )
 from .models import (
     AssetType,
     CipherMode,
+    CipherSuiteSpec,
     CryptoFinding,
     CryptoPrimitive,
     ExecutionEnvironment,
@@ -72,6 +78,28 @@ _MAX_EQU_PASSES: Final = 4
 _IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\b[A-Z@#$_.][A-Z0-9@#$_.]*\b")
 _REG_RE: Final[re.Pattern[str]] = re.compile(r"^R?([0-9]|1[0-5])$")
 _EP_KW_RE: Final[re.Pattern[str]] = re.compile(r"^EP=([A-Z@#$_.][A-Z0-9@#$_.]*)$")
+_DC_CHAR_OPERAND_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:\d*)C(?:L(?P<len>\d+))?'(?P<val>[^']*)'$"
+)
+_ICSF_KEY_LABEL_LEN: Final = 64
+_ICSF_KEY_LABEL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Z@#$][A-Z0-9@#$.\-_]{1,63}$"
+)
+_PKCS11_MECH_PADDING: Final[Mapping[str, str]] = {
+    "CKM_AES_CBC_PAD": "pkcs7",
+    "CKM_RSA_PKCS_OAEP": "oaep",
+    "CKM_RSA_PKCS": "pkcs1v15",
+}
+
+
+def _resolve_pkcs11_mechanism(
+    operand_tokens: Sequence[str],
+) -> tuple[CpacfSpec | None, CipherMode | None, str | None]:
+    for tok in operand_tokens:
+        if tok in PKCS11_MECHANISMS:
+            spec = PKCS11_MECHANISMS[tok]
+            return spec, spec.mode, _PKCS11_MECH_PADDING.get(tok)
+    return None, None, None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +111,15 @@ class _ParsedStmt:
     snippet: str
 
 
+@dataclass(frozen=True, slots=True)
+class _IcsfRuleResolution:
+    rule_tokens: tuple[str, ...]
+    alg_spec: CpacfSpec | None
+    mode: CipherMode | None
+    padding: str | None
+    key_size: tuple[str, int, int] | None
+
+
 @dataclass(slots=True)
 class SymbolContext:
     """Reusable symbol tables populated from COPY members or prior passes."""
@@ -91,6 +128,8 @@ class SymbolContext:
     dc_rule_tokens: dict[str, tuple[str, ...]] = field(default_factory=dict)
     dc_ints: dict[str, int] = field(default_factory=dict)
     vcon_map: dict[str, str] = field(default_factory=dict)
+    dc_strings: dict[str, str] = field(default_factory=dict)
+    dc_key_labels: dict[str, str] = field(default_factory=dict)
 
 
 def _normalize_reg(token: str) -> str | None:
@@ -158,6 +197,12 @@ class HLASMCBOMListener(HLASMCryptoListener):
         self.vcon_map: dict[str, str] = (
             dict(initial_symbols.vcon_map) if initial_symbols else {}
         )
+        self.dc_strings: dict[str, str] = (
+            dict(initial_symbols.dc_strings) if initial_symbols else {}
+        )
+        self.dc_key_labels: dict[str, str] = (
+            dict(initial_symbols.dc_key_labels) if initial_symbols else {}
+        )
         self._statements: list[_ParsedStmt] = []
         self._vcon_defs: dict[str, tuple[str, _ParsedStmt, str | None]] = {}
         self._deferred_loads: list[tuple[str, _ParsedStmt, str | None]] = []
@@ -173,6 +218,8 @@ class HLASMCBOMListener(HLASMCryptoListener):
             dc_rule_tokens=dict(self.dc_rule_tokens),
             dc_ints=dict(self.dc_ints),
             vcon_map=dict(self.vcon_map),
+            dc_strings=dict(self.dc_strings),
+            dc_key_labels=dict(self.dc_key_labels),
         )
 
     def _resolve_source_location(
@@ -228,6 +275,38 @@ class HLASMCBOMListener(HLASMCryptoListener):
             if not progressed:
                 break
 
+    def _record_dc_symbols(self, stmt: _ParsedStmt, csect: str | None) -> None:
+        rule_tokens = extract_dc_rule_tokens(stmt.operands)
+        if rule_tokens:
+            self.dc_rule_tokens[stmt.label] = rule_tokens
+
+        int_val = extract_literal_int(stmt.operands[0], self.equ_symbols)
+        if int_val is not None:
+            self.dc_ints[stmt.label] = int_val
+
+        for operand in stmt.operands:
+            char_match = _DC_CHAR_OPERAND_RE.match(operand)
+            if char_match is not None:
+                raw_val = char_match.group("val").strip()
+                if raw_val:
+                    self.dc_strings[stmt.label] = raw_val
+                    declared_len = (
+                        int(char_match.group("len"))
+                        if char_match.group("len")
+                        else None
+                    )
+                    if (
+                        declared_len == _ICSF_KEY_LABEL_LEN
+                        and _ICSF_KEY_LABEL_RE.fullmatch(raw_val)
+                        and raw_val not in ICSF_RULE_KEYWORDS
+                        and raw_val not in ICSF_RULE_MODES
+                    ):
+                        self.dc_key_labels[stmt.label] = raw_val
+            target = extract_vcon_target(operand)
+            if target is not None:
+                self.vcon_map[stmt.label] = target
+                self._vcon_defs[stmt.label] = (target, stmt, csect)
+
     def _collect_symbol_tables(self) -> None:
         self._resolve_equ_symbols()
         csect: str | None = None
@@ -237,20 +316,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 continue
             if stmt.op != "DC" or not stmt.label or not stmt.operands:
                 continue
-
-            rule_tokens = extract_dc_rule_tokens(stmt.operands)
-            if rule_tokens:
-                self.dc_rule_tokens[stmt.label] = rule_tokens
-
-            int_val = extract_literal_int(stmt.operands[0], self.equ_symbols)
-            if int_val is not None:
-                self.dc_ints[stmt.label] = int_val
-
-            for operand in stmt.operands:
-                target = extract_vcon_target(operand)
-                if target is not None:
-                    self.vcon_map[stmt.label] = target
-                    self._vcon_defs[stmt.label] = (target, stmt, csect)
+            self._record_dc_symbols(stmt, csect)
 
     def _analyze_statements(self) -> None:
         for stmt in self._statements:
@@ -273,7 +339,8 @@ class HLASMCBOMListener(HLASMCryptoListener):
 
             if stmt.op == "DC":
                 self._check_hardcoded_material(stmt)
-                self._check_system_ssl(stmt, joined_operands)
+                self._check_system_ssl(stmt, joined_operands, operand_tokens)
+                self._check_attls(stmt, operand_tokens)
                 continue
 
             if stmt.op == "DS":
@@ -293,7 +360,13 @@ class HLASMCBOMListener(HLASMCryptoListener):
             resolved_targets = self._extract_call_targets(stmt, operand_tokens)
             self._check_icsf(stmt, resolved_targets, operand_tokens)
             self._check_racf(stmt, resolved_targets)
-            self._check_system_ssl(stmt, joined_operands, extra_syms=resolved_targets)
+            self._check_system_ssl(
+                stmt,
+                joined_operands,
+                operand_tokens,
+                extra_syms=resolved_targets,
+            )
+            self._check_attls(stmt, operand_tokens)
 
             self._update_register_state(stmt)
 
@@ -485,22 +558,75 @@ class HLASMCBOMListener(HLASMCryptoListener):
 
     def _resolve_icsf_rules(
         self, stmt: _ParsedStmt, operand_tokens: Sequence[str]
-    ) -> tuple[tuple[str, ...], CpacfSpec | None, CipherMode | None]:
+    ) -> _IcsfRuleResolution:
         rule_tokens: list[str] = list(extract_dc_rule_tokens(stmt.operands))
         for tok in operand_tokens:
-            if tok in self.dc_rule_tokens:
-                for rule_tok in self.dc_rule_tokens[tok]:
-                    if rule_tok not in rule_tokens:
-                        rule_tokens.append(rule_tok)
+            for rule_tok in self.dc_rule_tokens.get(tok, ()):
+                if rule_tok not in rule_tokens:
+                    rule_tokens.append(rule_tok)
 
-        alg_spec: CpacfSpec | None = None
-        mode: CipherMode | None = None
+        alg_spec, mode, padding = _resolve_pkcs11_mechanism(operand_tokens)
+        key_size: tuple[str, int, int] | None = None
+
         for rtok in rule_tokens:
             if alg_spec is None and rtok in ICSF_RULE_KEYWORDS:
                 alg_spec = ICSF_RULE_KEYWORDS[rtok]
             if mode is None and rtok in ICSF_RULE_MODES:
                 mode = ICSF_RULE_MODES[rtok]
-        return tuple(rule_tokens), alg_spec, mode
+            if padding is None and rtok in ICSF_RULE_PADDINGS:
+                padding = ICSF_RULE_PADDINGS[rtok]
+            if key_size is None and rtok in ICSF_RULE_KEY_SIZES:
+                key_size = ICSF_RULE_KEY_SIZES[rtok]
+
+        return _IcsfRuleResolution(
+            rule_tokens=tuple(rule_tokens),
+            alg_spec=alg_spec,
+            mode=mode,
+            padding=padding,
+            key_size=key_size,
+        )
+
+    def _emit_icsf_key_labels(
+        self,
+        stmt: _ParsedStmt,
+        service_token: str,
+        api_family: str,
+        operand_tokens: Sequence[str],
+    ) -> None:
+        key_store = (
+            "PKDS"
+            if api_family == "cca-pka"
+            else ("TKDS" if api_family == "pkcs11" else "CKDS")
+        )
+        material_type = (
+            MaterialType.PRIVATE_KEY
+            if api_family == "cca-pka"
+            else MaterialType.SECRET_KEY
+        )
+        for tok in operand_tokens:
+            key_label = self.dc_key_labels.get(tok)
+            if key_label is None:
+                continue
+            self.findings.append(
+                CryptoFinding(
+                    asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
+                    name=f"ICSF-Key-Label ({key_label})",
+                    material_type=material_type,
+                    material_id=key_label,
+                    material_state="active",
+                    secured_by_mechanism="HSM",
+                    csect=self._current_csect,
+                    properties=(
+                        ("cbom:hlasm:icsf-service", service_token),
+                        ("cbom:hlasm:key-store", key_store),
+                        ("cbom:hlasm:key-label-symbol", tok),
+                    ),
+                    file_path=self.file_path,
+                    line_numbers=stmt.orig_lines,
+                    symbols=(stmt.op, service_token, tok),
+                    context_snippet=stmt.snippet,
+                )
+            )
 
     def _check_icsf(
         self,
@@ -515,30 +641,50 @@ class HLASMCBOMListener(HLASMCryptoListener):
             spec = ICSF_SERVICES.get(token)
             if spec is None:
                 continue
-            rule_tokens, alg_spec, rule_mode = self._resolve_icsf_rules(
-                stmt, operand_tokens
-            )
+            res = self._resolve_icsf_rules(stmt, operand_tokens)
             name = spec.name
             primitive = spec.primitive
-            mode = rule_mode
+            mode = res.mode
             parameter_set_id: str | None = None
+            curve: str | None = None
             oid: str | None = None
             classical_level: int | None = None
             quantum_level: int | None = spec.nist_quantum_security_level
             unresolved = False
 
-            if alg_spec is not None:
-                mode_suffix = f"-{rule_mode.upper()}" if rule_mode is not None else ""
-                name = f"{alg_spec.variant}{mode_suffix} ({token})"
-                primitive = (
-                    CryptoPrimitive.AE
-                    if rule_mode is CipherMode.GCM
-                    else alg_spec.primitive
+            if res.alg_spec is not None:
+                alg = res.alg_spec
+                mode_suffix = (
+                    f"-{mode.upper()}"
+                    if mode is not None and not alg.variant.endswith(mode.upper())
+                    else ""
                 )
-                parameter_set_id = alg_spec.parameter_set_id
-                oid = alg_spec.oid
-                classical_level = alg_spec.classical_security_level
-                quantum_level = alg_spec.nist_quantum_security_level
+                size_suffix = (
+                    f"-{res.key_size[0]}"
+                    if res.key_size is not None and alg.parameter_set_id is None
+                    else ""
+                )
+                name = f"{alg.variant}{size_suffix}{mode_suffix} ({token})"
+                primitive = (
+                    CryptoPrimitive.AE if mode is CipherMode.GCM else alg.primitive
+                )
+                parameter_set_id = (
+                    res.key_size[0]
+                    if res.key_size is not None and alg.parameter_set_id is None
+                    else alg.parameter_set_id
+                )
+                curve = alg.curve
+                oid = alg.oid
+                classical_level = (
+                    res.key_size[1]
+                    if res.key_size is not None and alg.parameter_set_id is None
+                    else alg.classical_security_level
+                )
+                quantum_level = (
+                    res.key_size[2]
+                    if res.key_size is not None and alg.parameter_set_id is None
+                    else alg.nist_quantum_security_level
+                )
             elif spec.primitive in {
                 CryptoPrimitive.BLOCK_CIPHER,
                 CryptoPrimitive.HASH,
@@ -554,8 +700,8 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 ("cbom:hlasm:icsf-api", spec.api_family),
                 ("cbom:hlasm:addressing-mode", spec.addressing_mode),
             ]
-            if rule_tokens:
-                props.append(("cbom:hlasm:rule-array", ",".join(rule_tokens)))
+            if res.rule_tokens:
+                props.append(("cbom:hlasm:rule-array", ",".join(res.rule_tokens)))
 
             self.findings.append(
                 CryptoFinding(
@@ -564,6 +710,8 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     primitive=primitive,
                     parameter_set_id=parameter_set_id,
                     mode=mode,
+                    curve=curve,
+                    padding=res.padding,
                     execution_environment=spec.execution_environment,
                     classical_security_level=classical_level,
                     nist_quantum_security_level=quantum_level,
@@ -578,6 +726,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     context_snippet=stmt.snippet,
                 )
             )
+            self._emit_icsf_key_labels(stmt, token, spec.api_family, operand_tokens)
 
     def _check_racf(self, stmt: _ParsedStmt, targets: Sequence[str]) -> None:
         if stmt.op in _REG_MEM_LOAD_OPS:
@@ -603,8 +752,44 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 )
             )
 
-    def _emit_gsk_finding(self, stmt: _ParsedStmt, sym: str) -> None:
+    def _resolve_gsk_cipher_suites(
+        self,
+        stmt: _ParsedStmt,
+        sym: str,
+        operand_tokens: Sequence[str],
+    ) -> tuple[CipherSuiteSpec, ...]:
+        if "CIPHER_SPEC" not in sym:
+            return ()
+        expanded = "EXPANDED" in sym
+        if stmt.op == "DC" and stmt.label in self.dc_strings:
+            return parse_gsk_cipher_specs(
+                self.dc_strings[stmt.label], expanded=expanded
+            )
+        for tok in operand_tokens:
+            if tok in self.dc_strings:
+                suites = parse_gsk_cipher_specs(self.dc_strings[tok], expanded=expanded)
+                if suites:
+                    return suites
+        return ()
+
+    def _emit_gsk_finding(
+        self,
+        stmt: _ParsedStmt,
+        sym: str,
+        cipher_suites: tuple[CipherSuiteSpec, ...] = (),
+    ) -> None:
         gsk_spec = classify_gsk_symbol(sym)
+        props: list[tuple[str, str]] = [
+            ("cbom:hlasm:gsk-symbol", sym),
+            ("cbom:hlasm:gsk-category", gsk_spec.category),
+        ]
+        if cipher_suites:
+            props.append(
+                (
+                    "cbom:hlasm:cipher-suites",
+                    ",".join(cs.name for cs in cipher_suites),
+                )
+            )
         self.findings.append(
             CryptoFinding(
                 asset_type=gsk_spec.asset_type,
@@ -612,11 +797,9 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 primitive=gsk_spec.primitive,
                 crypto_functions=gsk_spec.functions,
                 protocol_version=gsk_spec.protocol_version,
+                cipher_suites=cipher_suites,
                 csect=self._current_csect,
-                properties=(
-                    ("cbom:hlasm:gsk-symbol", sym),
-                    ("cbom:hlasm:gsk-category", gsk_spec.category),
-                ),
+                properties=tuple(props),
                 file_path=self.file_path,
                 line_numbers=stmt.orig_lines,
                 symbols=(stmt.op, sym),
@@ -628,6 +811,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
         self,
         stmt: _ParsedStmt,
         joined_operands: str,
+        operand_tokens: Sequence[str] = (),
         *,
         extra_syms: Sequence[str] = (),
     ) -> None:
@@ -647,13 +831,36 @@ class HLASMCBOMListener(HLASMCryptoListener):
             for sym in GSK_SYMBOL_RE.findall(joined_operands)
             if sym not in vcon_targets
         ]
+        if stmt.op == "DC" and GSK_SYMBOL_RE.fullmatch(stmt.label):
+            candidates.append(stmt.label)
         for extra in extra_syms:
             if GSK_SYMBOL_RE.fullmatch(extra):
                 candidates.append(extra)
         for sym in dict.fromkeys(candidates):
             if stmt.op != "DC":
                 self._called_services.add(sym)
-            self._emit_gsk_finding(stmt, sym)
+            cipher_suites = self._resolve_gsk_cipher_suites(stmt, sym, operand_tokens)
+            self._emit_gsk_finding(stmt, sym, cipher_suites=cipher_suites)
+
+    def _check_attls(self, stmt: _ParsedStmt, operand_tokens: Sequence[str]) -> None:
+        for tok in operand_tokens:
+            if tok not in ATTLS_SYMBOLS:
+                continue
+            self.findings.append(
+                CryptoFinding(
+                    asset_type=AssetType.PROTOCOL,
+                    name=f"zOS-AT-TLS ({tok})",
+                    csect=self._current_csect,
+                    properties=(
+                        ("cbom:hlasm:attls-symbol", tok),
+                        ("cbom:hlasm:protocol-layer", "at-tls"),
+                    ),
+                    file_path=self.file_path,
+                    line_numbers=stmt.orig_lines,
+                    symbols=(stmt.op, tok),
+                    context_snippet=stmt.snippet,
+                )
+            )
 
     def _check_hardcoded_material(self, stmt: _ParsedStmt) -> None:
         label = stmt.label
@@ -677,6 +884,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 name=label,
                 material_type=_classify_material_type(label),
                 material_size_bits=bit_size,
+                secured_by_mechanism="None",
                 csect=self._current_csect,
                 properties=(("cbom:hlasm:hardcoded", "true"),),
                 file_path=self.file_path,

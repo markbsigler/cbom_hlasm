@@ -9,6 +9,7 @@ from typing import Final, TypedDict, cast
 from . import __version__
 from .cbom_builder import (
     CryptoAssetComponentDict,
+    CsectComponentDict,
     CycloneDXCBOMDict,
     OccurrenceDict,
     PropertyDict,
@@ -302,13 +303,17 @@ def merge_cyclonedx_cboms(
     for cbom in cboms:
         source_count += 1
         for comp in cbom.get("components", []):
+            if comp["type"] != "cryptographic-asset":
+                continue
             key = _component_merge_key(comp)
             if key not in merged:
                 merged[key] = _clone_component(comp, f"crypto-{id_factory()}")
             else:
                 _merge_component_into(merged[key], comp)
 
-    components = list(merged.values())
+    components: list[CryptoAssetComponentDict | CsectComponentDict] = list(
+        merged.values()
+    )
     app_ref = f"app-{id_factory()}"
     ts = (timestamp or datetime.now(UTC)).isoformat()
 

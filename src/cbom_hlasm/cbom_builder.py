@@ -3,7 +3,7 @@
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import NotRequired, TypeAlias, TypedDict
+from typing import Literal, NotRequired, TypeAlias, TypedDict
 
 from . import __version__
 from .models import (
@@ -44,14 +44,27 @@ class AlgorithmPropertiesDict(TypedDict):
     nistQuantumSecurityLevel: NotRequired[int]
 
 
+class SecuredByDict(TypedDict):
+    mechanism: str
+
+
 class RelatedCryptoMaterialPropertiesDict(TypedDict):
     type: str
+    id: NotRequired[str]
+    state: NotRequired[str]
     size: NotRequired[int]
+    securedBy: NotRequired[SecuredByDict]
+
+
+class CipherSuiteDict(TypedDict):
+    name: str
+    identifiers: list[str]
 
 
 class ProtocolPropertiesDict(TypedDict):
     type: str
     version: NotRequired[str]
+    cipherSuites: NotRequired[list[CipherSuiteDict]]
 
 
 class CryptoPropertiesDict(TypedDict):
@@ -72,11 +85,21 @@ ApplicationComponentDict = TypedDict(
     },
 )
 
+CsectComponentDict = TypedDict(
+    "CsectComponentDict",
+    {
+        "bom-ref": str,
+        "type": Literal["library"],
+        "name": str,
+        "properties": NotRequired[list[PropertyDict]],
+    },
+)
+
 CryptoAssetComponentDict = TypedDict(
     "CryptoAssetComponentDict",
     {
         "bom-ref": str,
-        "type": str,
+        "type": Literal["cryptographic-asset"],
         "name": str,
         "cryptoProperties": CryptoPropertiesDict,
         "evidence": EvidenceDict,
@@ -113,7 +136,7 @@ class CycloneDXCBOMDict(TypedDict):
     serialNumber: str
     version: int
     metadata: MetadataDict
-    components: list[CryptoAssetComponentDict]
+    components: list[CryptoAssetComponentDict | CsectComponentDict]
     dependencies: list[DependencyDict]
 
 
@@ -179,27 +202,68 @@ def _build_algorithm_properties(finding: CryptoFinding) -> AlgorithmPropertiesDi
     return algo_props
 
 
+def _build_material_properties(
+    finding: CryptoFinding,
+) -> RelatedCryptoMaterialPropertiesDict:
+    mat_props: RelatedCryptoMaterialPropertiesDict = {
+        "type": (finding.material_type or MaterialType.OTHER).value
+    }
+    if finding.material_id is not None:
+        mat_props["id"] = finding.material_id
+    if finding.material_state is not None:
+        mat_props["state"] = finding.material_state
+    if finding.material_size_bits is not None:
+        mat_props["size"] = finding.material_size_bits
+    if finding.secured_by_mechanism is not None:
+        mat_props["securedBy"] = {"mechanism": finding.secured_by_mechanism}
+    return mat_props
+
+
+def _build_protocol_properties(finding: CryptoFinding) -> ProtocolPropertiesDict:
+    proto_props: ProtocolPropertiesDict = {"type": "tls"}
+    if finding.protocol_version is not None:
+        proto_props["version"] = finding.protocol_version
+    if finding.cipher_suites:
+        proto_props["cipherSuites"] = [
+            {"name": cs.name, "identifiers": list(cs.identifiers)}
+            for cs in finding.cipher_suites
+        ]
+    return proto_props
+
+
 def _build_crypto_properties(finding: CryptoFinding) -> CryptoPropertiesDict:
     crypto_props: CryptoPropertiesDict = {"assetType": finding.asset_type.value}
 
     if finding.asset_type is AssetType.ALGORITHM:
         crypto_props["algorithmProperties"] = _build_algorithm_properties(finding)
     elif finding.asset_type is AssetType.RELATED_CRYPTO_MATERIAL:
-        mat_props: RelatedCryptoMaterialPropertiesDict = {
-            "type": (finding.material_type or MaterialType.OTHER).value
-        }
-        if finding.material_size_bits is not None:
-            mat_props["size"] = finding.material_size_bits
-        crypto_props["relatedCryptoMaterialProperties"] = mat_props
+        crypto_props["relatedCryptoMaterialProperties"] = _build_material_properties(
+            finding
+        )
     elif finding.asset_type is AssetType.PROTOCOL:
-        proto_props: ProtocolPropertiesDict = {"type": "tls"}
-        if finding.protocol_version is not None:
-            proto_props["version"] = finding.protocol_version
-        crypto_props["protocolProperties"] = proto_props
+        crypto_props["protocolProperties"] = _build_protocol_properties(finding)
 
     if finding.oid is not None:
         crypto_props["oid"] = finding.oid
     return crypto_props
+
+
+def _merge_cipher_suites(
+    existing: CryptoAssetComponentDict, finding: CryptoFinding
+) -> None:
+    if finding.asset_type is not AssetType.PROTOCOL or not finding.cipher_suites:
+        return
+    proto = existing["cryptoProperties"].get("protocolProperties")
+    if proto is None:
+        return
+    existing_suites = proto.setdefault("cipherSuites", [])
+    seen_suites = {s["name"] for s in existing_suites}
+    for cs in finding.cipher_suites:
+        if cs.name not in seen_suites:
+            existing_suites.append(
+                {"name": cs.name, "identifiers": list(cs.identifiers)}
+            )
+            seen_suites.add(cs.name)
 
 
 def _merge_component(
@@ -234,6 +298,8 @@ def _merge_component(
             )
             algo["cryptoFunctions"] = merged_funcs
 
+    _merge_cipher_suites(existing, finding)
+
     if finding.properties:
         existing_props = existing.setdefault("properties", [])
         seen = {(p["name"], p["value"]) for p in existing_props}
@@ -241,6 +307,42 @@ def _merge_component(
             if (name, value) not in seen:
                 existing_props.append({"name": name, "value": value})
                 seen.add((name, value))
+
+
+def _build_hierarchy_dependencies(
+    app_ref: str,
+    all_crypto_refs: list[str],
+    csect_map: dict[str, list[str]],
+    unattributed_refs: list[str],
+) -> tuple[list[CsectComponentDict], list[DependencyDict]]:
+    csect_components: list[CsectComponentDict] = []
+    dependencies: list[DependencyDict] = []
+    app_depends_on: list[str] = []
+
+    for csect_name, refs in csect_map.items():
+        csect_ref = f"csect-{csect_name}"
+        csect_components.append(
+            {
+                "bom-ref": csect_ref,
+                "type": "library",
+                "name": csect_name,
+                "properties": [{"name": "cbom:hlasm:component-kind", "value": "csect"}],
+            }
+        )
+        app_depends_on.append(csect_ref)
+        dependencies.append({"ref": csect_ref, "dependsOn": refs})
+
+    for ref in unattributed_refs:
+        if ref not in app_depends_on:
+            app_depends_on.append(ref)
+
+    if not csect_components:
+        return [], [{"ref": app_ref, "dependsOn": all_crypto_refs}]
+
+    return csect_components, [
+        {"ref": app_ref, "dependsOn": app_depends_on},
+        *dependencies,
+    ]
 
 
 def build_cyclonedx_cbom(  # noqa: PLR0913
@@ -251,6 +353,7 @@ def build_cyclonedx_cbom(  # noqa: PLR0913
     timestamp: datetime | None = None,
     id_factory: Callable[[], str] = _default_id_factory,
     metadata_properties: Iterable[tuple[str, str]] = (),
+    include_csect_hierarchy: bool = False,
 ) -> CycloneDXCBOMDict:
     """Build a CycloneDX 1.6-compliant CBOM document from crypto findings."""
     app_ref = f"app-{id_factory()}"
@@ -262,6 +365,8 @@ def build_cyclonedx_cbom(  # noqa: PLR0913
     }
     depends_on: list[str] = []
     grouped: dict[FindingKey, CryptoAssetComponentDict] = {}
+    csect_map: dict[str, list[str]] = {}
+    unattributed_refs: list[str] = []
 
     for finding in findings:
         key: FindingKey = (
@@ -280,23 +385,30 @@ def build_cyclonedx_cbom(  # noqa: PLR0913
 
         if key in grouped:
             _merge_component(grouped[key], finding, occurrence)
-            continue
+            comp_ref = grouped[key]["bom-ref"]
+        else:
+            comp_ref = f"crypto-{id_factory()}"
+            comp: CryptoAssetComponentDict = {
+                "bom-ref": comp_ref,
+                "type": "cryptographic-asset",
+                "name": finding.name,
+                "cryptoProperties": _build_crypto_properties(finding),
+                "evidence": {"occurrences": [occurrence]},
+            }
+            if finding.properties:
+                comp["properties"] = [
+                    {"name": k, "value": v}
+                    for k, v in dict.fromkeys(finding.properties)
+                ]
+            grouped[key] = comp
+            depends_on.append(comp_ref)
 
-        comp_ref = f"crypto-{id_factory()}"
-        comp: CryptoAssetComponentDict = {
-            "bom-ref": comp_ref,
-            "type": "cryptographic-asset",
-            "name": finding.name,
-            "cryptoProperties": _build_crypto_properties(finding),
-            "evidence": {"occurrences": [occurrence]},
-        }
-        if finding.properties:
-            comp["properties"] = [
-                {"name": k, "value": v} for k, v in dict.fromkeys(finding.properties)
-            ]
-
-        grouped[key] = comp
-        depends_on.append(comp_ref)
+        if finding.csect:
+            csect_refs = csect_map.setdefault(finding.csect, [])
+            if comp_ref not in csect_refs:
+                csect_refs.append(comp_ref)
+        elif comp_ref not in unattributed_refs:
+            unattributed_refs.append(comp_ref)
 
     bom_timestamp = (timestamp or datetime.now(UTC)).isoformat()
     metadata: MetadataDict = {
@@ -318,14 +430,24 @@ def build_cyclonedx_cbom(  # noqa: PLR0913
     if meta_props_list:
         metadata["properties"] = meta_props_list
 
+    components: list[CryptoAssetComponentDict | CsectComponentDict] = list(
+        grouped.values()
+    )
+    dependencies: list[DependencyDict] = [{"ref": app_ref, "dependsOn": depends_on}]
+    if include_csect_hierarchy:
+        csect_components, dependencies = _build_hierarchy_dependencies(
+            app_ref, depends_on, csect_map, unattributed_refs
+        )
+        components = [*csect_components, *components]
+
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "serialNumber": f"urn:uuid:{id_factory()}",
         "version": 1,
         "metadata": metadata,
-        "components": list(grouped.values()),
-        "dependencies": [{"ref": app_ref, "dependsOn": depends_on}],
+        "components": components,
+        "dependencies": dependencies,
     }
 
 
