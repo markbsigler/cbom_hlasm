@@ -25,37 +25,48 @@ ANTLR4-based static analysis tool for generating schema-validated **CycloneDX 1.
 Requires Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and Java 21 (for ANTLR4 parser generation).
 
 ```bash
-# Install dependencies (including dev/validation tools)
-uv sync
+# Install dependencies and generate the ANTLR4 parser (runs make sync + make generate)
+make setup
 
-# Generate the ANTLR4 Python parser from grammar/HLASMCrypto.g4
-make generate
+# Scan the sample HLASM program and validate against the CycloneDX 1.6 schema
+make sample
 
-# Scan a sample file and validate against the CycloneDX 1.6 schema
-uv run cbom-hlasm samples/paycrypt.hlasm \
-  --app-name PAYROLL-CRYPTO \
-  --app-version 2.4.0 \
-  --validate
+# Emit SARIF 2.1.0 or Markdown PQC readiness reports for the sample program
+make sample-sarif
+make sample-markdown
 
+# Run lint, format check, strict type check, and tests with coverage
+make check
+```
+
+## CLI Usage Examples
+
+```bash
 # Scan a z/OS PDS directory with COPY libraries in parallel and gate CI on weak/hardcoded crypto
 uv run cbom-hlasm ./pds_src -I ./maclib --include-extensionless -j 4 \
   --output-format sarif --fail-on critical -o cbom.sarif.json
-
-# Generate a Markdown PQC readiness report
-uv run cbom-hlasm samples/paycrypt.hlasm --output-format markdown -o cbom-report.md
 
 # Merge multiple subsystem CBOMs into an enterprise CycloneDX 1.6 CBOM
 uv run cbom-hlasm --merge --validate --app-name ENTERPRISE-ZOS \
   app1.cbom.json app2.cbom.json -o enterprise.cbom.json
 ```
 
-## Development Commands
+## Make Targets
 
+- `make setup` — Install dependencies (`make sync`) and generate the ANTLR4 parser (`make generate`)
 - `make sync` — Sync dependencies from `uv.lock`
 - `make generate` — Regenerate the ANTLR4 lexer/parser (`4.13.2`) into `src/cbom_hlasm/generated/`
+- `make sample` — Scan `samples/paycrypt.hlasm` and validate the CycloneDX 1.6 CBOM output
+- `make sample-sarif` — Emit a SARIF 2.1.0 report for `samples/paycrypt.hlasm`
+- `make sample-markdown` — Emit a Markdown PQC readiness report for `samples/paycrypt.hlasm`
 - `make format` — Auto-fix lint issues and format with Ruff
 - `make lint` — Run `ruff check` and `ruff format --check`
 - `make typecheck` — Run `mypy` in strict mode
 - `make test` — Run `pytest` with coverage
 - `make check` — Run `lint`, `typecheck`, and `test`
+- `make clean` — Remove build, cache, and coverage artifacts
+
+## License
+
+Licensed under the [MIT License](LICENSE).
 

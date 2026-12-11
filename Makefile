@@ -1,6 +1,6 @@
 ANTLR4_VERSION := 4.13.2
 
-.PHONY: sync generate lint format typecheck test check sample clean
+.PHONY: sync generate setup lint format typecheck test check sample sample-sarif sample-markdown clean
 
 sync:
 	uv sync
@@ -10,6 +10,8 @@ generate:
 		-Dlanguage=Python3 -no-visitor -o src/cbom_hlasm/generated grammar/HLASMCrypto.g4
 	mv src/cbom_hlasm/generated/grammar/* src/cbom_hlasm/generated/
 	rmdir src/cbom_hlasm/generated/grammar
+
+setup: sync generate
 
 lint:
 	uv run ruff check src tests
@@ -28,7 +30,13 @@ test:
 check: lint typecheck test
 
 sample:
-	uv run cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0
+	uv run cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0 --validate
+
+sample-sarif:
+	uv run cbom-hlasm samples/paycrypt.hlasm --output-format sarif
+
+sample-markdown:
+	uv run cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --output-format markdown
 
 clean:
 	rm -rf build dist *.egg-info .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov coverage.xml
