@@ -1,0 +1,21 @@
+src/cbom_hlasm/cli.py
+  s_7dcdc14ff790cf::t_5f2060914fff76 153
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_f5385edb0526bc 4,751-770
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6be28f8dfacaf5743df90c4c91985563f9aea77c",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
