@@ -1,0 +1,37 @@
+samples/cbom-hlasm.toml
+  s_7dcdc14ff790cf::t_b3677a7e5d5e14 1-27
+README.md
+  s_7dcdc14ff790cf::t_ef79ea88b8d549 92-94
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_6f0acc236f6cdc 47-48,74-95,97-144
+  s_7dcdc14ff790cf::t_c3cd25f04ee6e2 96
+  s_7dcdc14ff790cf::t_7839186a4b4233 145-146
+Makefile
+  s_7dcdc14ff790cf::t_543edff17c91cb 33-35,38-39,42-44
+samples/paycrypt.lst
+  s_7dcdc14ff790cf::t_97c82436c0f884 8
+  s_7dcdc14ff790cf::t_7c771e2ec77cdb 1-7,9-15
+samples/paycrypt.hlasm
+  s_7dcdc14ff790cf::t_8a0e2ee924d270 94
+  s_7dcdc14ff790cf::t_e9cd662b0bda54 2-93,95-123
+samples/maclib/PAYDEFS.cpy
+  s_7dcdc14ff790cf::t_f61b7e5d009001 1-6
+  s_7dcdc14ff790cf::t_f3cc91e711b3fe 7-8
+  s_7dcdc14ff790cf::t_18a30aa6235d62 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "35501890b00ebc86e0a2f958ac399d776785429d",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
