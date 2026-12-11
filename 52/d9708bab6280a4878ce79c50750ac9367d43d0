@@ -1,0 +1,29 @@
+.gitignore
+  s_7dcdc14ff790cf::t_41cffe95873e56 18
+samples/paycrypt.sarif.json
+  s_7dcdc14ff790cf::t_4e709d5ce3a53d 1-322
+README.md
+  s_7dcdc14ff790cf::t_ca0bb3b3a5d879 92-94
+samples/paycrypt.cbom.json
+  s_7dcdc14ff790cf::t_4e709d5ce3a53d 1-1426
+Makefile
+  s_7dcdc14ff790cf::t_f23f662befca67 35-36,40-41,46-47
+samples/paycrypt.md
+  s_7dcdc14ff790cf::t_4e709d5ce3a53d 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "52d9708bab6280a4878ce79c50750ac9367d43d0",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
