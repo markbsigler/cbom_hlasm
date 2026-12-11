@@ -1,0 +1,43 @@
+README.md
+  s_7dcdc14ff790cf::t_9bee9f94a3268b 3,7-21,28,34-45,47-49
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_d35ac8729bddf5 542
+  s_7dcdc14ff790cf::t_3043eba885ab68 10-21,525-541,543-548,558-562,564-588,590-614,618-645,647-673,675-713
+  s_7dcdc14ff790cf::t_42ffed9293328d 553-554
+  s_7dcdc14ff790cf::t_8183fa57a66fed 549-552
+  s_7dcdc14ff790cf::t_d344a9e9cb6163 555-557,563,589,615-617,646,674
+src/cbom_hlasm/scanner.py
+  s_7dcdc14ff790cf::t_ad8de80874ae64 7-8,40-58,64,75,109,129,139,143,145,164,172-173,179,188,191,198,207,214,220,223-224,226,229,231-245,247,256-317,362,367
+src/cbom_hlasm/__init__.py
+  s_7dcdc14ff790cf::t_9b0a2e8d7cf1b2 10-53
+src/cbom_hlasm/cli.py
+  s_7dcdc14ff790cf::t_78cf788aa7c959 163-170,173
+  s_7dcdc14ff790cf::t_d344a9e9cb6163 111-115
+  s_7dcdc14ff790cf::t_743183fb37e791 9,12,14-29,42,58-64,97-110,116-128,143-162,171-172,174-189,200-202,209,211-213,216-218,222,224-238,240-247,249-252
+src/cbom_hlasm/reporters.py
+  s_7dcdc14ff790cf::t_f7f29ad9ca2fa7 1-2,4-6,8-17,19-57,81-92,94-104,106-163,165-228,230-232,262-265,270-284,287-356
+  s_7dcdc14ff790cf::t_a600f96d16dfe9 7,58-80,93,105
+  s_7dcdc14ff790cf::t_49b93295a6bbe3 3,285-286
+  s_7dcdc14ff790cf::t_4a556d56e6c8fd 229,233-261,266-269
+  s_7dcdc14ff790cf::t_d344a9e9cb6163 18,164
+src/cbom_hlasm/policy.py
+  s_7dcdc14ff790cf::t_f56cc3ab6d2c93 1-41,43-75,77-79,81-88,90-118,120-130,140-213
+  s_7dcdc14ff790cf::t_d344a9e9cb6163 119
+  s_7dcdc14ff790cf::t_c8551fde9067d1 42,76,80,89,131-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2e4ab9f4bb5499bf86e6f58e7f682e042c8ceeaf",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
