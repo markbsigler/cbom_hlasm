@@ -1,0 +1,65 @@
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_4b449f6da0391b 30-32,41,111
+  s_7dcdc14ff790cf::t_219737e41be74d 58-61,63,65-66
+  s_7dcdc14ff790cf::t_523ae82f3534b7 1-2,5-6,13-14,19-25,27-29,33-40,45-47,50-57,62,64,69,73,75-83,85-91,93,98-110,112,115-153,156-263,265,267,277-279,281-285,287-288,291
+grammar/HLASMCrypto.g4
+  s_7dcdc14ff790cf::t_d679f456e111d8 8,10-11,46,59
+  s_7dcdc14ff790cf::t_ee7ce36f2ef375 29,51,53-54
+.github/workflows/ci.yml
+  s_7dcdc14ff790cf::t_5f0abd8fff2075 1-48
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_4b449f6da0391b 51-53,70-73,76-79,263
+  s_7dcdc14ff790cf::t_b53571a89cc6ec 1-2,4-7,9-30,33-43,46-50,54-69,74-75,80-262,264-267,270-271
+.gitignore
+  s_7dcdc14ff790cf::t_52350381297a4e 10-14,18
+.pre-commit-config.yaml
+  s_7dcdc14ff790cf::t_adaf0694613f61 1-16
+src/cbom_hlasm/normalizer.py
+  s_7dcdc14ff790cf::t_7f8d683fdac841 63
+  s_7dcdc14ff790cf::t_97f7396f2c972d 1,3,5,7-10,12-19,22,24,29,36-37,41,43,50,52,54,56-60,66-75
+src/cbom_hlasm/__init__.py
+  s_7dcdc14ff790cf::t_febc67868520b2 3-10
+src/cbom_hlasm/cbom_builder.py
+  s_7dcdc14ff790cf::t_e44fc459671258 1-2,4-5,7-73,75-100,102-112,116,119-147,154-156,160-163,165,167-168,171,173,176-177,179,182,186,188,193,196,202,206,208-209,211-213
+  s_7dcdc14ff790cf::t_88354dd3f75acc 6,101
+Makefile
+  s_7dcdc14ff790cf::t_caae8cb4e65b01 1-6,9-10,14-24,26-28,31,34,36
+src/cbom_hlasm/cli.py
+  s_7dcdc14ff790cf::t_7579b7c927ea15 1-2,5-7,10,12-13,16-20,22,25,28-61,63-79,86-87,91-95,98
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_c375b526e8445e 1-5,7-10,12-21,24,31-32,40-199
+src/cbom_hlasm/models.py
+  s_7dcdc14ff790cf::t_c21261b1b4cc14 35
+  s_7dcdc14ff790cf::t_e48179ba1e66ef 1-34,36-58
+.python-version
+  s_7dcdc14ff790cf::t_08998c41ff9df2 1
+README.md
+  s_7dcdc14ff790cf::t_f5328eefe673a9 15-16,19-21,26-41
+src/cbom_hlasm/__main__.py
+  s_7dcdc14ff790cf::t_b90ec82770ad9d 1-6
+src/cbom_hlasm/scanner.py
+  s_7dcdc14ff790cf::t_7c7e7d7a5656af 1-22,24-28,30-100
+  s_7dcdc14ff790cf::t_7111b45471f835 23
+  s_7dcdc14ff790cf::t_4fcfe24e2c12df 29
+pyproject.toml
+  s_7dcdc14ff790cf::t_c6ef28565fa281 82,84-92
+  s_7dcdc14ff790cf::t_0d85d84fdf9d77 2-3,10-20,22,26-29,32-35,38-81,83,93-103
+uv.lock
+  s_7dcdc14ff790cf::t_afc66acdb811f9 1-562
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c59a772ac93c2cdf1c0f8a04b714a5efa7558ebb",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
