@@ -1,0 +1,47 @@
+src/cbom_hlasm/schemas/__init__.py
+  s_7dcdc14ff790cf::t_ff588e914c776e 1
+src/cbom_hlasm/models.py
+  s_7dcdc14ff790cf::t_50210fb8e28b90 9,16-17,20-22,26-27,29,34-35,39-50,54-55,57-64,66,81,83-88,91-95
+pyproject.toml
+  s_7dcdc14ff790cf::t_ea6b862a59a883 26-30,37,42
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_c0cdf4b23274f8 22,30,36,41,117,127-131,136-190,196,198,208,210,213,232
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_ac86f1aeecca97 18,24,43,47-66,92,106-109,117,141,144,150,152,155,161-162,164-167,171-172,174,180,182-189,213,215,239-242,267,291-292
+src/cbom_hlasm/schemas/bom-1.6.schema.json
+  s_7dcdc14ff790cf::t_40a11e2bdc2c03 1-5699
+src/cbom_hlasm/schemas/jsf-0.82.schema.json
+  s_7dcdc14ff790cf::t_40a11e2bdc2c03 1-240
+samples/paycrypt.hlasm
+  s_7dcdc14ff790cf::t_fb0c981e74129f 14
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_48f2ed4c34c5d4 9-14,23-29,37,44,66-70,73-77,80-84,87-91,94-98,101-105,110,112-113,118,120-121,128-132,139,146,153,160,167,178,185,192,203,210,217,320-340
+src/cbom_hlasm/schemas/spdx.schema.json
+  s_7dcdc14ff790cf::t_40a11e2bdc2c03 1-1662
+src/cbom_hlasm/cbom_builder.py
+  s_7dcdc14ff790cf::t_09e2d66b281696 18-31,36-38,41-44,49,54,62,82-83,102,126-127,129-130,138-226,236,238,254,256-257,259-260,262,265,271,273-274,276-280,285-302,309
+  s_7dcdc14ff790cf::t_6fedadb886c325 229
+  s_7dcdc14ff790cf::t_125a9d9b627edb 227-228
+src/cbom_hlasm/validation.py
+  s_7dcdc14ff790cf::t_a9a94c807881d0 1-3,5-6,8-9,22,24-45,47-59,61-64,66-81
+  s_7dcdc14ff790cf::t_3ddf30ee1e4925 4,7,10-21,23,60,65
+  s_7dcdc14ff790cf::t_5f42ea890c34d2 46
+uv.lock
+  s_7dcdc14ff790cf::t_bdf3d246612bf5 94-102,111-115,119,124,128-132,137,142,298-324,579-727,753-764
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "22a40c89ffdfbe1189198eed47f13e41d4024782",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
