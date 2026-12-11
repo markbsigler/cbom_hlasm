@@ -1,0 +1,53 @@
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_8ced54be584b2e 174-176,178,400-402,404,837,839
+  s_7dcdc14ff790cf::t_6f482f2166cf6e 177,331,403,505,838
+  s_7dcdc14ff790cf::t_6329c0ce4d6c3a 962-971,976-1028,1032-1055
+  s_7dcdc14ff790cf::t_7b57f79110c152 972-975,1029-1031
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_775e51d85a386e 88-102,278-309,319,564-568
+  s_7dcdc14ff790cf::t_908fc50c9e97ad 221-222,561,569,576-629,644,647,649,655-667,669-686,703-704,713-714,729,755-769,771-780,782-792,800,802,814,834-835,842-844,846-863,887
+  s_7dcdc14ff790cf::t_def91d7b2e0af5 85-87
+  s_7dcdc14ff790cf::t_b0ee6a78077fa8 18,23,26,30,34,39,81-84,114-122,131-132,200-205,342-343,363-369
+  s_7dcdc14ff790cf::t_f8683a281c4561 770,845
+src/cbom_hlasm/cli.py
+  s_7dcdc14ff790cf::t_eb63cf4dabf48c 125-128,235
+  s_7dcdc14ff790cf::t_48cb1b7edc69ae 124
+src/cbom_hlasm/models.py
+  s_7dcdc14ff790cf::t_645c2d287b4c92 77-84,101-103,105
+  s_7dcdc14ff790cf::t_ad0eb651fd46fe 76
+src/cbom_hlasm/scanner.py
+  s_7dcdc14ff790cf::t_263fd0796098fd 184-185
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_00dc93b3d1d8d8 12,1331-1337,1580-1609,1618-1727,1810-1989,1998-2003,2013-2018,2028-2116
+  s_7dcdc14ff790cf::t_f8683a281c4561 2118
+  s_7dcdc14ff790cf::t_a0f68c5270f79f 2117
+src/cbom_hlasm/policy.py
+  s_7dcdc14ff790cf::t_e957634321db54 112-128
+src/cbom_hlasm/cbom_builder.py
+  s_7dcdc14ff790cf::t_191fe7bf367134 6
+  s_7dcdc14ff790cf::t_51d75bd7043cbc 47-50,53-54,56-61,67,88-91,93-94,139,312-347,356,368-369,388-399,402-411,433-442,449-450
+  s_7dcdc14ff790cf::t_6333080de8e7a0 92,102
+  s_7dcdc14ff790cf::t_fb2b456f633dde 205-233,240-242,244,251-268,301,400-401
+  s_7dcdc14ff790cf::t_b003a3e254010d 302
+  s_7dcdc14ff790cf::t_709adf85d5d6ac 95-97
+src/cbom_hlasm/reporters.py
+  s_7dcdc14ff790cf::t_6750b099e13ec8 12
+  s_7dcdc14ff790cf::t_0fc8654cee9168 306
+  s_7dcdc14ff790cf::t_a12d57d0e711e9 307,314-316
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8793dbdd10999be38c4dde8ae4f52bd9df0940b5",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
