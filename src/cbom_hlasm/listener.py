@@ -1,99 +1,271 @@
+"""ANTLR4 parse-tree listener extracting cryptographic findings from HLASM."""
+
 import re
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from collections.abc import Mapping, Sequence
+from typing import Final
 
 from .generated.HLASMCryptoListener import HLASMCryptoListener
 from .generated.HLASMCryptoParser import HLASMCryptoParser
 from .knowledge_base import (
     CPACF_DEFAULTS,
     CPACF_FUNCTION_CODES,
+    DC_VALUE_OPERAND_RE,
+    GSK_SYMBOL_RE,
     ICSF_SERVICES,
     KEY_MATERIAL_LABEL_RE,
     RACF_SERVICES,
 )
-from .normalizer import LogicalLine
+from .models import (
+    AssetType,
+    CryptoFinding,
+    CryptoPrimitive,
+    LogicalLine,
+    MaterialType,
+)
 
-
-@dataclass
-class CryptoFinding:
-    asset_type: str  # "algorithm" | "related-crypto-material" | "protocol"
-    name: str
-    primitive: Optional[str] = None
-    variant: Optional[str] = None
-    mode: Optional[str] = None
-    crypto_functions: List[str] = field(default_factory=list)
-    material_type: Optional[str] = None
-    file_path: str = ""
-    line_numbers: List[int] = field(default_factory=list)
-    symbols: List[str] = field(default_factory=list)
-    context_snippet: str = ""
+_R0_NAMES: Final = frozenset({"0", "R0"})
+_R0_LOAD_OPS: Final = frozenset({"LA", "LAY", "LHI", "LGHI", "LLILL", "LFI", "LGFI"})
+_R0_ZERO_OPS: Final = frozenset({"XR", "SR", "SLR", "XGR", "SGR"})
+_R0_CLOBBER_OPS: Final = frozenset(
+    {"BAL", "BALR", "BAS", "BASR", "BRAS", "BRASL", "SVC"}
+)
+_SYSTEM_SSL_OPS: Final = frozenset(
+    {"CALL", "LINK", "LOAD", "ATTACH", "DC", "L", "BASR", "BRASL"}
+)
+_NON_EXEC_DIRECTIVES: Final = frozenset(
+    {"DC", "DS", "EQU", "CSECT", "DSECT", "USING", "DROP"}
+)
+_MIN_BINARY_OPERANDS: Final = 2
+_CPACF_FUNC_CODE_MASK: Final = 0x7F
+_IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\b[A-Z@#$_.][A-Z0-9@#$_.]*\b")
 
 
 class HLASMCBOMListener(HLASMCryptoListener):
-    def __init__(self, file_path: str, line_map: Dict[int, LogicalLine]):
+    """Walks parsed HLASM statements and collects cryptographic asset findings."""
+
+    def __init__(self, file_path: str, line_map: Mapping[int, LogicalLine]) -> None:
         self.file_path = file_path
         self.line_map = line_map
-        self.findings: List[CryptoFinding] = []
-        self.recent_ops: deque[Tuple[str, List[str]]] = deque(maxlen=10)
-        self.equ_symbols: Dict[str, int] = {}
+        self.findings: list[CryptoFinding] = []
+        self.recent_ops: deque[tuple[str, tuple[str, ...]]] = deque(maxlen=10)
+        self.equ_symbols: dict[str, int] = {}
 
-    def _parse_immediate(self, token: str) -> Optional[int]:
-        token = token.strip().upper()
-        if token in self.equ_symbols:
-            return self.equ_symbols[token]
-        if token.isdigit():
-            return int(token)
-        if token.startswith("X'") and token.endswith("'"):
-            return int(token[2:-1], 16)
-        if token.startswith("B'") and token.endswith("'"):
-            return int(token[2:-1], 2)
+    def _parse_immediate(self, token: str) -> int | None:
+        normalized = token.strip().upper()
+        if normalized in self.equ_symbols:
+            return self.equ_symbols[normalized]
+        try:
+            if normalized.isdigit():
+                return int(normalized)
+            if normalized.startswith("X'") and normalized.endswith("'"):
+                return int(normalized[2:-1], 16)
+            if normalized.startswith("B'") and normalized.endswith("'"):
+                return int(normalized[2:-1], 2)
+        except ValueError:
+            return None
         return None
 
-    def _resolve_r0_function_code(self) -> Optional[int]:
-        r0_names = {"0", "R0"}
+    def _resolve_r0_function_code(self) -> int | None:
         for op, operands in reversed(self.recent_ops):
             if not operands:
                 continue
-            target = operands[0].upper()
+            target = operands[0]
 
-            if op in {"LA", "LAY", "LHI", "LGHI", "LLILL", "LFI", "LGFI"} and target in r0_names:
-                if len(operands) >= 2:
-                    imm_part = operands[1].split("(")[0]
-                    val = self._parse_immediate(imm_part)
-                    if val is not None:
-                        return val & 0x7F
+            if (
+                op in _R0_LOAD_OPS
+                and target in _R0_NAMES
+                and len(operands) >= _MIN_BINARY_OPERANDS
+            ):
+                imm_part = operands[1].split("(")[0]
+                val = self._parse_immediate(imm_part)
+                if val is not None:
+                    return val & _CPACF_FUNC_CODE_MASK
 
-            if op in {"XR", "SR", "SLR", "XGR", "SGR"} and len(operands) == 2:
-                if operands[0].upper() in r0_names and operands[1].upper() in r0_names:
-                    return 0
+            if (
+                op in _R0_ZERO_OPS
+                and len(operands) == _MIN_BINARY_OPERANDS
+                and target in _R0_NAMES
+                and operands[1] in _R0_NAMES
+            ):
+                return 0
 
-            if target in r0_names or op in {"BAL", "BALR", "BAS", "BASR", "BRAS", "BRASL", "SVC"}:
+            if target in _R0_NAMES or op in _R0_CLOBBER_OPS:
                 break
 
         return None
 
-    def enterStatement(self, ctx: HLASMCryptoParser.StatementContext):
+    def _resolve_source_location(
+        self, ctx: HLASMCryptoParser.StatementContext
+    ) -> tuple[tuple[int, ...], str]:
+        norm_line: int = ctx.start.line
+        orig_info = self.line_map.get(norm_line)
+        if orig_info is not None:
+            orig_lines = tuple(range(orig_info.start_line, orig_info.end_line + 1))
+            snippet = orig_info.text.strip()
+        else:
+            orig_lines = (norm_line,)
+            snippet = str(ctx.getText()).strip()
+        return orig_lines, snippet
+
+    def _check_cpacf(self, op: str, orig_lines: tuple[int, ...], snippet: str) -> None:
+        if op not in CPACF_DEFAULTS:
+            return
+
+        func_code = self._resolve_r0_function_code()
+        code_table = CPACF_FUNCTION_CODES.get(op, {})
+
+        if func_code == 0:
+            self.findings.append(
+                CryptoFinding(
+                    asset_type=AssetType.ALGORITHM,
+                    name=f"CPACF-{op}-Query",
+                    primitive=CryptoPrimitive.OTHER,
+                    variant=f"{op}-Query",
+                    crypto_functions=("other",),
+                    file_path=self.file_path,
+                    line_numbers=orig_lines,
+                    symbols=(op,),
+                    context_snippet=snippet,
+                )
+            )
+            return
+
+        if func_code is not None and func_code in code_table:
+            spec = code_table[func_code]
+            symbols: tuple[str, ...] = (op, f"R0={func_code}")
+        else:
+            spec = CPACF_DEFAULTS[op]
+            symbols = (op,)
+
+        self.findings.append(
+            CryptoFinding(
+                asset_type=AssetType.ALGORITHM,
+                name=spec.variant,
+                primitive=spec.primitive,
+                variant=spec.variant,
+                mode=spec.mode,
+                crypto_functions=spec.functions,
+                file_path=self.file_path,
+                line_numbers=orig_lines,
+                symbols=symbols,
+                context_snippet=snippet,
+            )
+        )
+
+    def _check_icsf(
+        self,
+        op: str,
+        tokens: Sequence[str],
+        orig_lines: tuple[int, ...],
+        snippet: str,
+    ) -> None:
+        for token in tokens:
+            spec = ICSF_SERVICES.get(token)
+            if spec is None:
+                continue
+            self.findings.append(
+                CryptoFinding(
+                    asset_type=AssetType.ALGORITHM,
+                    name=spec.name,
+                    primitive=spec.primitive,
+                    variant=token,
+                    crypto_functions=spec.functions,
+                    file_path=self.file_path,
+                    line_numbers=orig_lines,
+                    symbols=(op, token),
+                    context_snippet=snippet,
+                )
+            )
+
+    def _check_racf(
+        self,
+        op: str,
+        tokens: Sequence[str],
+        orig_lines: tuple[int, ...],
+        snippet: str,
+    ) -> None:
+        for token in tokens:
+            spec = RACF_SERVICES.get(token)
+            if spec is None:
+                continue
+            self.findings.append(
+                CryptoFinding(
+                    asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
+                    name=spec.name,
+                    material_type=spec.material_type,
+                    file_path=self.file_path,
+                    line_numbers=orig_lines,
+                    symbols=(op, token),
+                    context_snippet=snippet,
+                )
+            )
+
+    def _check_system_ssl(
+        self,
+        op: str,
+        joined_operands: str,
+        orig_lines: tuple[int, ...],
+        snippet: str,
+    ) -> None:
+        if op not in _SYSTEM_SSL_OPS or "GSK" not in joined_operands:
+            return
+        gsk_match = GSK_SYMBOL_RE.search(joined_operands)
+        if gsk_match is None:
+            return
+        sym = gsk_match.group(0)
+        self.findings.append(
+            CryptoFinding(
+                asset_type=AssetType.PROTOCOL,
+                name=f"System-SSL ({sym})",
+                file_path=self.file_path,
+                line_numbers=orig_lines,
+                symbols=(op, sym),
+                context_snippet=snippet,
+            )
+        )
+
+    def _check_hardcoded_material(
+        self,
+        label: str,
+        op: str,
+        operands: tuple[str, ...],
+        orig_lines: tuple[int, ...],
+        snippet: str,
+    ) -> None:
+        if op != "DC" or not label or not KEY_MATERIAL_LABEL_RE.search(label):
+            return
+        if not any(DC_VALUE_OPERAND_RE.match(operand) for operand in operands):
+            return
+        mat_type = (
+            MaterialType.IV
+            if "IV" in label or "NONCE" in label
+            else MaterialType.SECRET_KEY
+        )
+        self.findings.append(
+            CryptoFinding(
+                asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
+                name=label,
+                material_type=mat_type,
+                file_path=self.file_path,
+                line_numbers=orig_lines,
+                symbols=(label, op),
+                context_snippet=snippet,
+            )
+        )
+
+    def enterStatement(self, ctx: HLASMCryptoParser.StatementContext) -> None:
         if not ctx.operation():
             return
 
-        norm_line = ctx.start.line
-        orig_info = self.line_map.get(norm_line)
-        orig_lines = (
-            list(range(orig_info.start_line, orig_info.end_line + 1))
-            if orig_info
-            else [norm_line]
-        )
-        snippet = orig_info.text.strip() if orig_info else ctx.getText().strip()
-
-        label = ctx.label().getText().upper() if ctx.label() else ""
-        op = ctx.operation().getText().upper()
+        orig_lines, snippet = self._resolve_source_location(ctx)
+        label = str(ctx.label().getText()).upper() if ctx.label() else ""
+        op = str(ctx.operation().getText()).upper()
         operands = (
-            [o.getText().upper() for o in ctx.operandList().operand()]
+            tuple(str(o.getText()).upper() for o in ctx.operandList().operand())
             if ctx.operandList()
-            else []
+            else ()
         )
-        joined_operands = ",".join(operands)
 
         # Track EQU symbolic constants (e.g., AES128 EQU 18)
         if op == "EQU" and label and operands:
@@ -102,123 +274,18 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 self.equ_symbols[label] = val
             return
 
-        # 1. CPACF Hardware Instructions
-        if op in CPACF_DEFAULTS:
-            func_code = self._resolve_r0_function_code()
-            code_table = CPACF_FUNCTION_CODES.get(op, {})
+        joined_operands = ",".join(operands)
+        # Preserve token order while deduplicating within a single statement
+        operand_tokens = tuple(dict.fromkeys(_IDENTIFIER_RE.findall(joined_operands)))
 
-            if func_code == 0:
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="algorithm",
-                        name=f"CPACF-{op}-Query",
-                        primitive="other",
-                        variant=f"{op}-Query",
-                        crypto_functions=["other"],
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op],
-                        context_snippet=snippet,
-                    )
-                )
-            elif func_code in code_table:
-                variant, primitive, mode, funcs = code_table[func_code]
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="algorithm",
-                        name=variant,
-                        primitive=primitive,
-                        variant=variant,
-                        mode=mode,
-                        crypto_functions=funcs,
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op, f"R0={func_code}"],
-                        context_snippet=snippet,
-                    )
-                )
-            else:
-                name, primitive, mode, funcs = CPACF_DEFAULTS[op]
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="algorithm",
-                        name=name,
-                        primitive=primitive,
-                        variant=name,
-                        mode=mode,
-                        crypto_functions=funcs,
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op],
-                        context_snippet=snippet,
-                    )
-                )
+        self._check_cpacf(op, orig_lines, snippet)
+        self._check_icsf(op, operand_tokens, orig_lines, snippet)
+        self._check_racf(op, operand_tokens, orig_lines, snippet)
+        self._check_system_ssl(op, joined_operands, orig_lines, snippet)
+        self._check_hardcoded_material(label, op, operands, orig_lines, snippet)
 
-        # 2. ICSF Callable Services
-        for svc_name, (desc, primitive, funcs) in ICSF_SERVICES.items():
-            if svc_name in joined_operands:
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="algorithm",
-                        name=desc,
-                        primitive=primitive,
-                        variant=svc_name,
-                        crypto_functions=funcs,
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op, svc_name],
-                        context_snippet=snippet,
-                    )
-                )
-
-        # 3. RACF / SAF Services (IRRSEQ00)
-        for racf_svc, (desc, mat_type) in RACF_SERVICES.items():
-            if racf_svc in joined_operands:
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="related-crypto-material",
-                        name=desc,
-                        material_type=mat_type,
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op, racf_svc],
-                        context_snippet=snippet,
-                    )
-                )
-
-        # 4. System SSL (GSK*)
-        if "GSK" in joined_operands and op in {
-            "CALL", "LINK", "LOAD", "ATTACH", "DC", "L", "BASR", "BRASL"
-        }:
-            gsk_match = re.search(r"\bGSK[A-Z0-9_]+\b", joined_operands)
-            if gsk_match:
-                sym = gsk_match.group(0)
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="protocol",
-                        name=f"System-SSL ({sym})",
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[op, sym],
-                        context_snippet=snippet,
-                    )
-                )
-
-        # 5. Hardcoded Keys / IVs in DC Statements
-        if op == "DC" and label and KEY_MATERIAL_LABEL_RE.search(label):
-            if any(prefix in joined_operands for prefix in ("X'", "XL", "C'", "CL")):
-                mat_type = "iv" if "IV" in label or "NONCE" in label else "secret-key"
-                self.findings.append(
-                    CryptoFinding(
-                        asset_type="related-crypto-material",
-                        name=label,
-                        material_type=mat_type,
-                        file_path=self.file_path,
-                        line_numbers=orig_lines,
-                        symbols=[label, op],
-                        context_snippet=snippet,
-                    )
-                )
-
-        if op not in {"DC", "DS", "EQU", "CSECT", "DSECT", "USING", "DROP"}:
+        if op not in _NON_EXEC_DIRECTIVES:
             self.recent_ops.append((op, operands))
+
+
+__all__ = ["CryptoFinding", "HLASMCBOMListener"]

@@ -7,6 +7,12 @@ dist/
 build/
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
 src/cbom_hlasm/generated/*
 !src/cbom_hlasm/generated/__init__.py
 *.cbom.json
+

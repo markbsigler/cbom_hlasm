@@ -1,96 +1,271 @@
+"""Static cryptographic knowledge base for IBM z/OS CPACF, ICSF, RACF, and SSL."""
+
 import re
-from typing import Dict, List, Optional, Tuple
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final
 
-# CPACF R0 Function Code -> (Algorithm Variant, Primitive, Mode, Functions)
-CPACF_FUNCTION_CODES: Dict[str, Dict[int, Tuple[str, str, Optional[str], List[str]]]] = {
-    "KM": {
-        1: ("DEA", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        2: ("TDEA-128", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        3: ("TDEA-192", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        18: ("AES-128", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        19: ("AES-192", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        20: ("AES-256", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-        50: ("AES-128-XTS", "blockcipher", "xts", ["encrypt", "decrypt"]),
-        52: ("AES-256-XTS", "blockcipher", "xts", ["encrypt", "decrypt"]),
-    },
-    "KMC": {
-        1: ("DEA-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-        2: ("TDEA-128-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-        3: ("TDEA-192-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-        18: ("AES-128-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-        19: ("AES-192-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-        20: ("AES-256-CBC", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-    },
-    "KMCTR": {
-        18: ("AES-128-CTR", "blockcipher", "ctr", ["encrypt", "decrypt"]),
-        19: ("AES-192-CTR", "blockcipher", "ctr", ["encrypt", "decrypt"]),
-        20: ("AES-256-CTR", "blockcipher", "ctr", ["encrypt", "decrypt"]),
-    },
-    "KMA": {
-        18: ("AES-128-GCM", "ae", "gcm", ["encrypt", "decrypt", "tag"]),
-        19: ("AES-192-GCM", "ae", "gcm", ["encrypt", "decrypt", "tag"]),
-        20: ("AES-256-GCM", "ae", "gcm", ["encrypt", "decrypt", "tag"]),
-    },
-    "KIMD": {
-        1: ("SHA-1", "hash", None, ["digest"]),
-        2: ("SHA-256", "hash", None, ["digest"]),
-        3: ("SHA-512", "hash", None, ["digest"]),
-        32: ("SHA3-224", "hash", None, ["digest"]),
-        33: ("SHA3-256", "hash", None, ["digest"]),
-        34: ("SHA3-384", "hash", None, ["digest"]),
-        35: ("SHA3-512", "hash", None, ["digest"]),
-        65: ("GHASH", "mac", None, ["tag"]),
-    },
-    "KLMD": {
-        1: ("SHA-1", "hash", None, ["digest"]),
-        2: ("SHA-256", "hash", None, ["digest"]),
-        3: ("SHA-512", "hash", None, ["digest"]),
-        32: ("SHA3-224", "hash", None, ["digest"]),
-        33: ("SHA3-256", "hash", None, ["digest"]),
-        34: ("SHA3-384", "hash", None, ["digest"]),
-        35: ("SHA3-512", "hash", None, ["digest"]),
-    },
-    "KMAC": {
-        18: ("CMAC-AES-128", "mac", None, ["tag", "verify"]),
-        19: ("CMAC-AES-192", "mac", None, ["tag", "verify"]),
-        20: ("CMAC-AES-256", "mac", None, ["tag", "verify"]),
-    },
+from .models import CipherMode, CryptoPrimitive, MaterialType
+
+
+@dataclass(frozen=True, slots=True)
+class CpacfSpec:
+    variant: str
+    primitive: CryptoPrimitive
+    mode: CipherMode | None
+    functions: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class IcsfServiceSpec:
+    name: str
+    primitive: CryptoPrimitive
+    functions: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RacfServiceSpec:
+    name: str
+    material_type: MaterialType
+
+
+_ENC_DEC: Final = ("encrypt", "decrypt")
+_DIGEST: Final = ("digest",)
+
+_SHA_CODES: Final[dict[int, CpacfSpec]] = {
+    1: CpacfSpec("SHA-1", CryptoPrimitive.HASH, None, _DIGEST),
+    2: CpacfSpec("SHA-256", CryptoPrimitive.HASH, None, _DIGEST),
+    3: CpacfSpec("SHA-512", CryptoPrimitive.HASH, None, _DIGEST),
+    32: CpacfSpec("SHA3-224", CryptoPrimitive.HASH, None, _DIGEST),
+    33: CpacfSpec("SHA3-256", CryptoPrimitive.HASH, None, _DIGEST),
+    34: CpacfSpec("SHA3-384", CryptoPrimitive.HASH, None, _DIGEST),
+    35: CpacfSpec("SHA3-512", CryptoPrimitive.HASH, None, _DIGEST),
 }
 
-CPACF_DEFAULTS: Dict[str, Tuple[str, str, Optional[str], List[str]]] = {
-    "KM": ("CPACF-KM-BlockCipher", "blockcipher", "ecb", ["encrypt", "decrypt"]),
-    "KMC": ("CPACF-KMC-BlockCipher", "blockcipher", "cbc", ["encrypt", "decrypt"]),
-    "KMCTR": ("CPACF-KMCTR-BlockCipher", "blockcipher", "ctr", ["encrypt", "decrypt"]),
-    "KMA": ("CPACF-KMA-AEAD", "ae", "gcm", ["encrypt", "decrypt"]),
-    "KIMD": ("CPACF-KIMD-Hash", "hash", None, ["digest"]),
-    "KLMD": ("CPACF-KLMD-Hash", "hash", None, ["digest"]),
-    "KMAC": ("CPACF-KMAC-MAC", "mac", None, ["tag"]),
-    "PCC": ("CPACF-PCC-Crypto", "other", None, ["other"]),
-    "PCKMO": ("CPACF-PCKMO-KeyMgmt", "other", None, ["keygen"]),
-}
+# CPACF R0 function code -> CpacfSpec
+CPACF_FUNCTION_CODES: Final[Mapping[str, Mapping[int, CpacfSpec]]] = MappingProxyType(
+    {
+        "KM": MappingProxyType(
+            {
+                1: CpacfSpec(
+                    "DEA", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                2: CpacfSpec(
+                    "TDEA-128", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                3: CpacfSpec(
+                    "TDEA-192", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                18: CpacfSpec(
+                    "AES-128", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                19: CpacfSpec(
+                    "AES-192", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                20: CpacfSpec(
+                    "AES-256", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                ),
+                50: CpacfSpec(
+                    "AES-128-XTS",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.XTS,
+                    _ENC_DEC,
+                ),
+                52: CpacfSpec(
+                    "AES-256-XTS",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.XTS,
+                    _ENC_DEC,
+                ),
+            }
+        ),
+        "KMC": MappingProxyType(
+            {
+                1: CpacfSpec(
+                    "DEA-CBC", CryptoPrimitive.BLOCK_CIPHER, CipherMode.CBC, _ENC_DEC
+                ),
+                2: CpacfSpec(
+                    "TDEA-128-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                ),
+                3: CpacfSpec(
+                    "TDEA-192-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                ),
+                18: CpacfSpec(
+                    "AES-128-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                ),
+                19: CpacfSpec(
+                    "AES-192-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                ),
+                20: CpacfSpec(
+                    "AES-256-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                ),
+            }
+        ),
+        "KMCTR": MappingProxyType(
+            {
+                18: CpacfSpec(
+                    "AES-128-CTR",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CTR,
+                    _ENC_DEC,
+                ),
+                19: CpacfSpec(
+                    "AES-192-CTR",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CTR,
+                    _ENC_DEC,
+                ),
+                20: CpacfSpec(
+                    "AES-256-CTR",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CTR,
+                    _ENC_DEC,
+                ),
+            }
+        ),
+        "KMA": MappingProxyType(
+            {
+                18: CpacfSpec(
+                    "AES-128-GCM",
+                    CryptoPrimitive.AE,
+                    CipherMode.GCM,
+                    ("encrypt", "decrypt", "tag"),
+                ),
+                19: CpacfSpec(
+                    "AES-192-GCM",
+                    CryptoPrimitive.AE,
+                    CipherMode.GCM,
+                    ("encrypt", "decrypt", "tag"),
+                ),
+                20: CpacfSpec(
+                    "AES-256-GCM",
+                    CryptoPrimitive.AE,
+                    CipherMode.GCM,
+                    ("encrypt", "decrypt", "tag"),
+                ),
+            }
+        ),
+        "KIMD": MappingProxyType(
+            _SHA_CODES | {65: CpacfSpec("GHASH", CryptoPrimitive.MAC, None, ("tag",))}
+        ),
+        "KLMD": MappingProxyType(_SHA_CODES),
+        "KMAC": MappingProxyType(
+            {
+                18: CpacfSpec(
+                    "CMAC-AES-128", CryptoPrimitive.MAC, None, ("tag", "verify")
+                ),
+                19: CpacfSpec(
+                    "CMAC-AES-192", CryptoPrimitive.MAC, None, ("tag", "verify")
+                ),
+                20: CpacfSpec(
+                    "CMAC-AES-256", CryptoPrimitive.MAC, None, ("tag", "verify")
+                ),
+            }
+        ),
+    }
+)
 
-# ICSF Callable Services
-ICSF_SERVICES: Dict[str, Tuple[str, str, List[str]]] = {
-    "CSNBSYE": ("ICSF-Symmetric-Encrypt", "blockcipher", ["encrypt"]),
-    "CSNBSYD": ("ICSF-Symmetric-Decrypt", "blockcipher", ["decrypt"]),
-    "CSNBENC": ("ICSF-Encipher", "blockcipher", ["encrypt"]),
-    "CSNBDEC": ("ICSF-Decipher", "blockcipher", ["decrypt"]),
-    "CSNBOWH": ("ICSF-One-Way-Hash", "hash", ["digest"]),
-    "CSNBHMAC": ("ICSF-HMAC", "mac", ["tag", "verify"]),
-    "CSNDPKE": ("ICSF-PKA-Encrypt", "pke", ["encrypt"]),
-    "CSNDPKD": ("ICSF-PKA-Decrypt", "pke", ["decrypt"]),
-    "CSNBKGN": ("ICSF-Key-Generate", "other", ["keygen"]),
-    "CSNDSYG": ("ICSF-Symmetric-Key-Gen", "other", ["keygen"]),
-    "CSNDDSG": ("ICSF-Digital-Sig-Gen", "signature", ["sign"]),
-    "CSNDDSV": ("ICSF-Digital-Sig-Verify", "signature", ["verify"]),
-    "CSNBRNG": ("ICSF-Random-Number-Gen", "drbg", ["generate"]),
-}
+CPACF_DEFAULTS: Final[Mapping[str, CpacfSpec]] = MappingProxyType(
+    {
+        "KM": CpacfSpec(
+            "CPACF-KM-BlockCipher",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.ECB,
+            _ENC_DEC,
+        ),
+        "KMC": CpacfSpec(
+            "CPACF-KMC-BlockCipher",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.CBC,
+            _ENC_DEC,
+        ),
+        "KMCTR": CpacfSpec(
+            "CPACF-KMCTR-BlockCipher",
+            CryptoPrimitive.BLOCK_CIPHER,
+            CipherMode.CTR,
+            _ENC_DEC,
+        ),
+        "KMA": CpacfSpec(
+            "CPACF-KMA-AEAD", CryptoPrimitive.AE, CipherMode.GCM, _ENC_DEC
+        ),
+        "KIMD": CpacfSpec("CPACF-KIMD-Hash", CryptoPrimitive.HASH, None, _DIGEST),
+        "KLMD": CpacfSpec("CPACF-KLMD-Hash", CryptoPrimitive.HASH, None, _DIGEST),
+        "KMAC": CpacfSpec("CPACF-KMAC-MAC", CryptoPrimitive.MAC, None, ("tag",)),
+        "PCC": CpacfSpec("CPACF-PCC-Crypto", CryptoPrimitive.OTHER, None, ("other",)),
+        "PCKMO": CpacfSpec(
+            "CPACF-PCKMO-KeyMgmt", CryptoPrimitive.OTHER, None, ("keygen",)
+        ),
+    }
+)
 
-# RACF / SAF Callable Services
-RACF_SERVICES: Dict[str, Tuple[str, str]] = {
-    "IRRSEQ00": ("RACF-R_datalib (IRRSEQ00)", "key-ring"),
-}
+ICSF_SERVICES: Final[Mapping[str, IcsfServiceSpec]] = MappingProxyType(
+    {
+        "CSNBSYE": IcsfServiceSpec(
+            "ICSF-Symmetric-Encrypt", CryptoPrimitive.BLOCK_CIPHER, ("encrypt",)
+        ),
+        "CSNBSYD": IcsfServiceSpec(
+            "ICSF-Symmetric-Decrypt", CryptoPrimitive.BLOCK_CIPHER, ("decrypt",)
+        ),
+        "CSNBENC": IcsfServiceSpec(
+            "ICSF-Encipher", CryptoPrimitive.BLOCK_CIPHER, ("encrypt",)
+        ),
+        "CSNBDEC": IcsfServiceSpec(
+            "ICSF-Decipher", CryptoPrimitive.BLOCK_CIPHER, ("decrypt",)
+        ),
+        "CSNBOWH": IcsfServiceSpec(
+            "ICSF-One-Way-Hash", CryptoPrimitive.HASH, ("digest",)
+        ),
+        "CSNBHMAC": IcsfServiceSpec(
+            "ICSF-HMAC", CryptoPrimitive.MAC, ("tag", "verify")
+        ),
+        "CSNDPKE": IcsfServiceSpec(
+            "ICSF-PKA-Encrypt", CryptoPrimitive.PKE, ("encrypt",)
+        ),
+        "CSNDPKD": IcsfServiceSpec(
+            "ICSF-PKA-Decrypt", CryptoPrimitive.PKE, ("decrypt",)
+        ),
+        "CSNBKGN": IcsfServiceSpec(
+            "ICSF-Key-Generate", CryptoPrimitive.OTHER, ("keygen",)
+        ),
+        "CSNDSYG": IcsfServiceSpec(
+            "ICSF-Symmetric-Key-Gen", CryptoPrimitive.OTHER, ("keygen",)
+        ),
+        "CSNDDSG": IcsfServiceSpec(
+            "ICSF-Digital-Sig-Gen", CryptoPrimitive.SIGNATURE, ("sign",)
+        ),
+        "CSNDDSV": IcsfServiceSpec(
+            "ICSF-Digital-Sig-Verify", CryptoPrimitive.SIGNATURE, ("verify",)
+        ),
+        "CSNBRNG": IcsfServiceSpec(
+            "ICSF-Random-Number-Gen", CryptoPrimitive.DRBG, ("generate",)
+        ),
+    }
+)
 
-KEY_MATERIAL_LABEL_RE = re.compile(
+RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
+    {
+        "IRRSEQ00": RacfServiceSpec("RACF-R_datalib (IRRSEQ00)", MaterialType.KEY_RING),
+    }
+)
+
+KEY_MATERIAL_LABEL_RE: Final[re.Pattern[str]] = re.compile(
     r"(KEY|AES|DES|IV|NONCE|SALT|SECRET|SEED|HMAC|CERT)", re.IGNORECASE
 )
+GSK_SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"\bGSK[A-Z0-9_]+\b")
+DC_VALUE_OPERAND_RE: Final[re.Pattern[str]] = re.compile(r"^(?:\d*[XC]L?\d*')")

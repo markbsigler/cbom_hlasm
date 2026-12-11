@@ -12,17 +12,31 @@ ANTLR4-based static analysis tool for generating **CycloneDX 1.6 Cryptography Bi
 
 ## Quickstart
 
+Requires Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and Java 21 (for ANTLR4 parser generation).
+
 ```bash
 cd ~/Code/cbom_hlasm
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+
+# Create the virtual environment and install project + dev dependencies
+uv sync
 
 # Generate the ANTLR4 Python parser from grammar/HLASMCrypto.g4
 make generate
 
-# Run the sample scan
-cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0
+# Run the sample scan (or: uv run python -m cbom_hlasm ...)
+uv run cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0
 
-# Run tests
-make test
+# Run linting, formatting checks, strict type checking, and tests with coverage
+make check
+```
+
+## Development Commands
+
+- `make sync` — Sync dependencies from `uv.lock`
+- `make generate` — Regenerate the ANTLR4 lexer/parser (`4.13.2`) into `src/cbom_hlasm/generated/`
+- `make format` — Auto-fix lint issues and format with Ruff
+- `make lint` — Run `ruff check` and `ruff format --check`
+- `make typecheck` — Run `mypy` in strict mode
+- `make test` — Run `pytest` with coverage
+- `make check` — Run `lint`, `typecheck`, and `test`
+

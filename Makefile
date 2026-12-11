@@ -1,16 +1,36 @@
-.PHONY: generate test sample clean
+ANTLR4_VERSION := 4.13.2
+
+.PHONY: sync generate lint format typecheck test check sample clean
+
+sync:
+	uv sync
 
 generate:
-	antlr4 -Dlanguage=Python3 -visitor -o src/cbom_hlasm/generated grammar/HLASMCrypto.g4
+	ANTLR4_TOOLS_ANTLR_VERSION=$(ANTLR4_VERSION) uv run antlr4 \
+		-Dlanguage=Python3 -no-visitor -o src/cbom_hlasm/generated grammar/HLASMCrypto.g4
 	mv src/cbom_hlasm/generated/grammar/* src/cbom_hlasm/generated/
 	rmdir src/cbom_hlasm/generated/grammar
 
+lint:
+	uv run ruff check src tests
+	uv run ruff format --check src tests
+
+format:
+	uv run ruff check --fix src tests
+	uv run ruff format src tests
+
+typecheck:
+	uv run mypy src tests
+
 test:
-	pytest -v
+	uv run pytest -v --cov
+
+check: lint typecheck test
 
 sample:
-	cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0
+	uv run cbom-hlasm samples/paycrypt.hlasm --app-name PAYROLL-CRYPTO --app-version 2.4.0
 
 clean:
-	rm -rf build dist *.egg-info .pytest_cache
+	rm -rf build dist *.egg-info .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov coverage.xml
 	find . -type d -name __pycache__ -exec rm -rf {} +
+
