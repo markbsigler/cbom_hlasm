@@ -1,0 +1,26 @@
+src/cbom_hlasm/policy.py
+  s_7dcdc14ff790cf::t_6d45cd3f1f6b96 144
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_1fdb629d0247a7 933
+  s_7dcdc14ff790cf::t_ed320a2f96e423 915-932,934-949
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_a23ed0711923db 527,548,550
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_bdfbd6d2cdf8e9 41,1362,1364-1369,1372-1377
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5f285d130b3f59ab9f2a74070ec50f0da2086197",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
