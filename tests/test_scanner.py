@@ -825,3 +825,41 @@ def test_review_fix4_copybook_dedup_and_occurrence_dedup(tmp_path: Path) -> None
     cbom = build_cyclonedx_cbom([dup_finding, dup_finding])
     assert len(cbom["components"]) == 1
     assert len(cbom["components"][0]["evidence"]["occurrences"]) == 1
+
+
+def test_review_fix5_oilh_la_expressions_and_volatile_clobbering() -> None:
+    source = "\n".join(
+        [
+            "AES128   EQU   18",
+            "DEC_BIT  EQU   X'80'",
+            # 1. OILH sets bits 32-47, leaving low byte (encrypt) untouched
+            "         LHI   R0,AES128",
+            "         OILH  R0,X'0080'",
+            "         KMC   R2,R4",
+            # 2. LA with parenthesized constant expression resolves decrypt
+            "         LA    R0,(AES128+DEC_BIT)",
+            "         KMC   R2,R4",
+            # 3. LA with non-zero base register is runtime address -> unresolved
+            "         LA    R0,AES128(R5)",
+            "         KMC   R2,R4",
+            # 4. LINKX clobbers volatile R0 -> unresolved
+            "         LHI   R0,AES128",
+            "         LINKX EP=CSNBHMAC",
+            "         KMC   R2,R4",
+            # 5. LOAD EPLOC= without EP= clobbers volatile R0 -> unresolved
+            "         LHI   R0,AES128",
+            "         LOAD  EPLOC=MODNAME",
+            "         KMC   R2,R4",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    kmcs = [f for f in findings if f.symbols and f.symbols[0] == "KMC"]
+    assert len(kmcs) == 5
+
+    assert kmcs[0].name == "AES-128-CBC"
+    assert kmcs[0].crypto_functions == ("encrypt",)
+    assert kmcs[1].name == "AES-128-CBC"
+    assert kmcs[1].crypto_functions == ("decrypt",)
+    assert kmcs[2].unresolved
+    assert kmcs[3].unresolved
+    assert kmcs[4].unresolved

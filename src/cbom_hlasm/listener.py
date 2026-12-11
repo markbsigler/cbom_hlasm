@@ -49,9 +49,14 @@ _INDIRECT_CALL_OPS: Final = frozenset({"BASR", "BALR", "BASSM"})
 _DIRECT_EP_OPS: Final = frozenset(
     {"LINK", "LINKX", "ATTACH", "ATTACHX", "XCTL", "XCTLX"}
 )
-_VOLATILE_CALL_OPS: Final = frozenset(
-    {"CALL", "BAL", "BALR", "BAS", "BASR", "BASSM", "BRAS", "BRASL", "SVC", "LINK"}
+_VOLATILE_CALL_OPS: Final = (
+    frozenset({"CALL", "BAL", "BALR", "BAS", "BASR", "BASSM", "BRAS", "BRASL", "SVC"})
+    | _DIRECT_EP_OPS
 )
+_LA_OPS: Final = frozenset({"LA", "LAY"})
+_LA_INDEXED_RE: Final[re.Pattern[str]] = re.compile(r"^(.+?)\(([^()]*)\)$")
+_OILH_SHIFT: Final = 16
+_OILH_MASK: Final = 0xFFFF
 _UNCOND_BRANCH_OPS: Final = frozenset({"B", "BR", "J", "JLU", "BCR"})
 _SECTION_DIRECTIVES: Final = frozenset({"CSECT", "RSECT", "START"})
 _SYSTEM_SSL_OPS: Final = frozenset(
@@ -91,6 +96,21 @@ class SymbolContext:
 def _normalize_reg(token: str) -> str | None:
     match = _REG_RE.match(token.strip().upper())
     return f"R{match.group(1)}" if match else None
+
+
+def _eval_la_operand(operand: str, symbols: Mapping[str, int]) -> int | None:
+    """Evaluate LA/LAY operand as a constant only when no non-zero register is added."""
+    direct = eval_hlasm_expr(operand, symbols)
+    if direct is not None:
+        return direct
+    match = _LA_INDEXED_RE.match(operand)
+    if match is None:
+        return None
+    disp, inner = match.group(1), match.group(2)
+    regs = [part.strip() for part in inner.split(",") if part.strip()]
+    if regs and all(_normalize_reg(reg) == "R0" for reg in regs):
+        return eval_hlasm_expr(disp, symbols)
+    return None
 
 
 def _resolve_cpacf_functions(spec: CpacfSpec, *, is_decrypt: bool) -> tuple[str, ...]:
@@ -323,8 +343,12 @@ class HLASMCBOMListener(HLASMCryptoListener):
     def _update_reg_alu_op(self, op: str, dst: str, operands: tuple[str, ...]) -> None:
         has_src = len(operands) >= _MIN_BINARY_OPERANDS
         if op in _REG_IMM_LOAD_OPS and has_src:
-            imm_part = operands[1].split("(")[0]
-            self._set_reg_int(dst, eval_hlasm_expr(imm_part, self.equ_symbols))
+            val = (
+                _eval_la_operand(operands[1], self.equ_symbols)
+                if op in _LA_OPS
+                else eval_hlasm_expr(operands[1], self.equ_symbols)
+            )
+            self._set_reg_int(dst, val)
         elif op in _REG_ZERO_OPS and len(operands) == _MIN_BINARY_OPERANDS:
             val = 0 if _normalize_reg(operands[1]) == dst else None
             self._set_reg_int(dst, val)
@@ -337,13 +361,20 @@ class HLASMCBOMListener(HLASMCryptoListener):
         elif op in _REG_OR_IMM_OPS and has_src:
             imm = eval_hlasm_expr(operands[1], self.equ_symbols)
             cur = self._reg_ints.get(dst)
-            self._set_reg_int(
-                dst, (cur | imm) if (cur is not None and imm is not None) else None
-            )
+            if cur is not None and imm is not None:
+                shifted = ((imm & _OILH_MASK) << _OILH_SHIFT) if op == "OILH" else imm
+                self._set_reg_int(dst, cur | shifted)
+            else:
+                self._set_reg_int(dst, None)
         elif op in _REG_MEM_LOAD_OPS and has_src:
             self._update_reg_mem_load(dst, operands[1])
         elif op not in CPACF_DEFAULTS:
             self._set_reg_int(dst, None)
+
+    def _clear_volatile_regs(self) -> None:
+        for reg in _VOLATILE_REGS:
+            self._reg_ints.pop(reg, None)
+            self._reg_syms.pop(reg, None)
 
     def _update_register_state(self, stmt: _ParsedStmt) -> None:
         op = stmt.op
@@ -357,6 +388,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             return
 
         if op == "LOAD":
+            self._clear_volatile_regs()
             for operand in operands:
                 ep_match = _EP_KW_RE.match(operand)
                 if ep_match:
@@ -364,9 +396,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             return
 
         if op in _VOLATILE_CALL_OPS:
-            for reg in _VOLATILE_REGS:
-                self._reg_ints.pop(reg, None)
-                self._reg_syms.pop(reg, None)
+            self._clear_volatile_regs()
             return
 
         if operands and (dst := _normalize_reg(operands[0])) is not None:
