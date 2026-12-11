@@ -141,7 +141,7 @@ def evaluate_finding(finding: CryptoFinding) -> PolicyAssessment:
     if (
         finding.asset_type is AssetType.ALGORITHM
         and finding.nist_quantum_security_level == 0
-        and finding.primitive in _ASYMMETRIC_PRIMITIVES
+        and (finding.primitive in _ASYMMETRIC_PRIMITIVES or finding.curve is not None)
     ):
         return PolicyAssessment(
             finding=finding,

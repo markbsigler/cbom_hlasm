@@ -524,7 +524,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             parameter_set_id: str | None = None
             oid: str | None = None
             classical_level: int | None = None
-            quantum_level: int | None = None
+            quantum_level: int | None = spec.nist_quantum_security_level
             unresolved = False
 
             if alg_spec is not None:
@@ -545,8 +545,9 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 CryptoPrimitive.MAC,
                 CryptoPrimitive.SIGNATURE,
                 CryptoPrimitive.PKE,
+                CryptoPrimitive.KEY_AGREE,
             }:
-                unresolved = True
+                unresolved = spec.nist_quantum_security_level is None
 
             props: list[tuple[str, str]] = [
                 ("cbom:hlasm:icsf-service", token),

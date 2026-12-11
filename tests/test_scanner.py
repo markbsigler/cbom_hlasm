@@ -912,3 +912,38 @@ def test_review_fix6_no_duplicate_load_ep_or_ssl_vcon_findings() -> None:
     assert gsk_attr[0].symbols == ("DC", "GSK_ATTRIBUTE_SET_ENUM")
 
     assert any(f.protocol_version == "1.3" for f in findings)
+
+
+def test_review_fix7_ecc_csndedh_and_pckmo_classified_quantum_vulnerable() -> None:
+    source = "\n".join(
+        [
+            "ECCMOD   CSECT",
+            "         CALL  CSNDEDH,(RC,RSN)",
+            "         CALL  CSNFEDH,(RC,RSN)",
+            "         LHI   R0,32",
+            "         PCKMO",
+            "         LHI   R0,40",
+            "         PCKMO",
+            "         LHI   R0,20",
+            "         PCKMO",
+            "         END   ECCMOD",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    assessments = {a.finding.name: a for a in evaluate_findings(findings)}
+
+    assert assessments["ICSF-ECC-Diffie-Hellman"].rule_id is (
+        PolicyRuleId.QUANTUM_VULNERABLE
+    )
+    assert assessments["ICSF-ECC-Diffie-Hellman"].risk is RiskLevel.HIGH
+    assert assessments["PCKMO-ECC-P256-KeyWrap"].rule_id is (
+        PolicyRuleId.QUANTUM_VULNERABLE
+    )
+    assert assessments["PCKMO-ECC-P256-KeyWrap"].risk is RiskLevel.HIGH
+    assert assessments["PCKMO-Ed25519-KeyWrap"].rule_id is (
+        PolicyRuleId.QUANTUM_VULNERABLE
+    )
+    assert assessments["PCKMO-Ed25519-KeyWrap"].risk is RiskLevel.HIGH
+    # Symmetric AES-256 PCKMO remains approved
+    assert assessments["PCKMO-AES-256-KeyWrap"].rule_id is PolicyRuleId.APPROVED
+    assert assessments["PCKMO-AES-256-KeyWrap"].risk is RiskLevel.LOW

@@ -38,6 +38,7 @@ class IcsfServiceSpec:
     api_family: str = "cca"
     addressing_mode: str = "31-bit"
     execution_environment: ExecutionEnvironment = ExecutionEnvironment.HARDWARE
+    nist_quantum_security_level: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1358,11 +1359,22 @@ def _build_icsf_catalog() -> Mapping[str, IcsfServiceSpec]:
         ("KTC", "ICSF-PKA-Key-Token-Change", CryptoPrimitive.OTHER, ("other",)),
     ]
     for suffix, name, primitive, funcs in cca_pka:
+        q_level = 0 if suffix == "EDH" else None
         catalog[f"CSND{suffix}"] = IcsfServiceSpec(
-            name, primitive, funcs, api_family="cca-pka", addressing_mode="31-bit"
+            name,
+            primitive,
+            funcs,
+            api_family="cca-pka",
+            addressing_mode="31-bit",
+            nist_quantum_security_level=q_level,
         )
         catalog[f"CSNF{suffix}"] = IcsfServiceSpec(
-            name, primitive, funcs, api_family="cca-pka", addressing_mode="64-bit"
+            name,
+            primitive,
+            funcs,
+            api_family="cca-pka",
+            addressing_mode="64-bit",
+            nist_quantum_security_level=q_level,
         )
 
     pkcs11_services: list[tuple[str, str, CryptoPrimitive, tuple[str, ...]]] = [
