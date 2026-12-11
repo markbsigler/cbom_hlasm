@@ -1,0 +1,27 @@
+Makefile
+  s_7dcdc14ff790cf::t_de1c0c185839b7 3,14-15,33-39
+LICENSE
+  s_7dcdc14ff790cf::t_a33d1df08ba23d 1-21
+README.md
+  s_7dcdc14ff790cf::t_a89e1f3c227dc6 69-71
+  s_7dcdc14ff790cf::t_fc1f8929300e4d 28-29,31-32,34-36,38-44,54,56,59-61,67
+  s_7dcdc14ff790cf::t_1fcaf5945677e9 68
+pyproject.toml
+  s_7dcdc14ff790cf::t_3717c9eb2c6613 10-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f129beb02a29c4d8c001fa948923542e657acee2",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
