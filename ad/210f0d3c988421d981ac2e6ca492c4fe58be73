@@ -1,0 +1,36 @@
+src/cbom_hlasm/_expr.py
+  s_7dcdc14ff790cf::t_fbb881f8cb0e31 13,146
+  s_7dcdc14ff790cf::t_a80e5d6aa16571 20-22
+  s_7dcdc14ff790cf::t_1bdf93364c3c58 23-30,147
+  s_7dcdc14ff790cf::t_8d1f3cc77e421e 211-212
+  s_7dcdc14ff790cf::t_a4ff8933f3347d 31-32
+grammar/HLASMCrypto.g4
+  s_7dcdc14ff790cf::t_53afdcce93fb5a 28-39,47,60-61
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_3b1a157834a140 1245-1283,1285-1286,1288-1327,1329-1330
+  s_7dcdc14ff790cf::t_da4eecc2c3a8c0 1284,1328
+  s_7dcdc14ff790cf::t_bf08e6ce29bb11 1287
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_7b41d758c67501 443-447,453-456,462-464
+  s_7dcdc14ff790cf::t_1ceff5435e5538 448-452
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_ec4794307fb50b 1728,1766
+  s_7dcdc14ff790cf::t_fedae1e06b484d 1729-1735,1767-1773
+  s_7dcdc14ff790cf::t_8f61d9d591cffe 2200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ad210f0d3c988421d981ac2e6ca492c4fe58be73",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
