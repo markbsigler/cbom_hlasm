@@ -1,0 +1,38 @@
+.gitignore
+  h_85ea3c1869612c 1-12
+Makefile
+  h_85ea3c1869612c 1-16
+README.md
+  h_85ea3c1869612c 1-28
+grammar/HLASMCrypto.g4
+  h_85ea3c1869612c 1-57
+pyproject.toml
+  h_85ea3c1869612c 1-25
+samples/paycrypt.hlasm
+  h_85ea3c1869612c 1-17
+src/cbom_hlasm/__init__.py
+  h_85ea3c1869612c 1-3
+src/cbom_hlasm/cbom_builder.py
+  h_85ea3c1869612c 1-96
+src/cbom_hlasm/cli.py
+  h_85ea3c1869612c 1-66
+src/cbom_hlasm/knowledge_base.py
+  h_85ea3c1869612c 1-96
+src/cbom_hlasm/listener.py
+  h_85ea3c1869612c 1-224
+src/cbom_hlasm/normalizer.py
+  h_85ea3c1869612c 1-62
+tests/test_scanner.py
+  h_85ea3c1869612c 1-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7bbab3f770ac0d90a8182cfd7fafa4ebfe223cab",
+  "prompts": {},
+  "humans": {
+    "h_85ea3c1869612c": {
+      "author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
