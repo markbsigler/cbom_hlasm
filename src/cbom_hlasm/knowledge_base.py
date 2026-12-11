@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
 
-from .models import CipherMode, CryptoPrimitive, MaterialType
+from .models import (
+    CipherMode,
+    CryptoPrimitive,
+    ExecutionEnvironment,
+    MaterialType,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +20,13 @@ class CpacfSpec:
     primitive: CryptoPrimitive
     mode: CipherMode | None
     functions: tuple[str, ...]
+    supports_decrypt_modifier: bool = False
+    parameter_set_id: str | None = None
+    curve: str | None = None
+    oid: str | None = None
+    classical_security_level: int | None = None
+    nist_quantum_security_level: int | None = None
+    extra_properties: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,12 +34,14 @@ class IcsfServiceSpec:
     name: str
     primitive: CryptoPrimitive
     functions: tuple[str, ...]
+    execution_environment: ExecutionEnvironment = ExecutionEnvironment.HARDWARE
 
 
 @dataclass(frozen=True, slots=True)
 class RacfServiceSpec:
     name: str
     material_type: MaterialType
+    service_kind: str
 
 
 _ENC_DEC: Final = ("encrypt", "decrypt")
@@ -49,71 +63,108 @@ CPACF_FUNCTION_CODES: Final[Mapping[str, Mapping[int, CpacfSpec]]] = MappingProx
         "KM": MappingProxyType(
             {
                 1: CpacfSpec(
-                    "DEA", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "DEA",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 2: CpacfSpec(
-                    "TDEA-128", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "TDEA-128",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 3: CpacfSpec(
-                    "TDEA-192", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "TDEA-192",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 18: CpacfSpec(
-                    "AES-128", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "AES-128",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 19: CpacfSpec(
-                    "AES-192", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "AES-192",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 20: CpacfSpec(
-                    "AES-256", CryptoPrimitive.BLOCK_CIPHER, CipherMode.ECB, _ENC_DEC
+                    "AES-256",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.ECB,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 50: CpacfSpec(
                     "AES-128-XTS",
                     CryptoPrimitive.BLOCK_CIPHER,
-                    CipherMode.XTS,
+                    CipherMode.OTHER,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
+                    extra_properties=(("cbom:hlasm:mode", "xts"),),
                 ),
                 52: CpacfSpec(
                     "AES-256-XTS",
                     CryptoPrimitive.BLOCK_CIPHER,
-                    CipherMode.XTS,
+                    CipherMode.OTHER,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
+                    extra_properties=(("cbom:hlasm:mode", "xts"),),
                 ),
             }
         ),
         "KMC": MappingProxyType(
             {
                 1: CpacfSpec(
-                    "DEA-CBC", CryptoPrimitive.BLOCK_CIPHER, CipherMode.CBC, _ENC_DEC
+                    "DEA-CBC",
+                    CryptoPrimitive.BLOCK_CIPHER,
+                    CipherMode.CBC,
+                    _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 2: CpacfSpec(
                     "TDEA-128-CBC",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CBC,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 3: CpacfSpec(
                     "TDEA-192-CBC",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CBC,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 18: CpacfSpec(
                     "AES-128-CBC",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CBC,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 19: CpacfSpec(
                     "AES-192-CBC",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CBC,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 20: CpacfSpec(
                     "AES-256-CBC",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CBC,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
             }
         ),
@@ -124,18 +175,21 @@ CPACF_FUNCTION_CODES: Final[Mapping[str, Mapping[int, CpacfSpec]]] = MappingProx
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CTR,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 19: CpacfSpec(
                     "AES-192-CTR",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CTR,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
                 20: CpacfSpec(
                     "AES-256-CTR",
                     CryptoPrimitive.BLOCK_CIPHER,
                     CipherMode.CTR,
                     _ENC_DEC,
+                    supports_decrypt_modifier=True,
                 ),
             }
         ),
@@ -146,18 +200,21 @@ CPACF_FUNCTION_CODES: Final[Mapping[str, Mapping[int, CpacfSpec]]] = MappingProx
                     CryptoPrimitive.AE,
                     CipherMode.GCM,
                     ("encrypt", "decrypt", "tag"),
+                    supports_decrypt_modifier=True,
                 ),
                 19: CpacfSpec(
                     "AES-192-GCM",
                     CryptoPrimitive.AE,
                     CipherMode.GCM,
                     ("encrypt", "decrypt", "tag"),
+                    supports_decrypt_modifier=True,
                 ),
                 20: CpacfSpec(
                     "AES-256-GCM",
                     CryptoPrimitive.AE,
                     CipherMode.GCM,
                     ("encrypt", "decrypt", "tag"),
+                    supports_decrypt_modifier=True,
                 ),
             }
         ),
@@ -260,7 +317,27 @@ ICSF_SERVICES: Final[Mapping[str, IcsfServiceSpec]] = MappingProxyType(
 
 RACF_SERVICES: Final[Mapping[str, RacfServiceSpec]] = MappingProxyType(
     {
-        "IRRSEQ00": RacfServiceSpec("RACF-R_datalib (IRRSEQ00)", MaterialType.KEY_RING),
+        "IRRSDL00": RacfServiceSpec(
+            "RACF-R_datalib (IRRSDL00)", MaterialType.OTHER, "key-ring"
+        ),
+        "IRRSDL64": RacfServiceSpec(
+            "RACF-R_datalib (IRRSDL64)", MaterialType.OTHER, "key-ring"
+        ),
+        "IRRSEQ00": RacfServiceSpec(
+            "RACF-R_admin (IRRSEQ00)", MaterialType.CREDENTIAL, "racf-admin"
+        ),
+        "IRRSPX00": RacfServiceSpec(
+            "RACF-R_PKIServ (IRRSPX00)", MaterialType.OTHER, "pki-service"
+        ),
+        "IRRSPX64": RacfServiceSpec(
+            "RACF-R_PKIServ (IRRSPX64)", MaterialType.OTHER, "pki-service"
+        ),
+        "IRRSGS00": RacfServiceSpec(
+            "RACF-R_gensec (IRRSGS00)", MaterialType.CREDENTIAL, "gensec"
+        ),
+        "IRRSGS64": RacfServiceSpec(
+            "RACF-R_gensec (IRRSGS64)", MaterialType.CREDENTIAL, "gensec"
+        ),
     }
 )
 

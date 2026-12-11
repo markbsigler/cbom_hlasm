@@ -6,34 +6,64 @@ from enum import StrEnum
 
 class AssetType(StrEnum):
     ALGORITHM = "algorithm"
+    CERTIFICATE = "certificate"
     RELATED_CRYPTO_MATERIAL = "related-crypto-material"
     PROTOCOL = "protocol"
 
 
 class CryptoPrimitive(StrEnum):
     AE = "ae"
-    BLOCK_CIPHER = "blockcipher"
+    BLOCK_CIPHER = "block-cipher"
+    COMBINER = "combiner"
     DRBG = "drbg"
     HASH = "hash"
+    KDF = "kdf"
+    KEM = "kem"
+    KEY_AGREE = "key-agree"
     MAC = "mac"
     PKE = "pke"
     SIGNATURE = "signature"
+    STREAM_CIPHER = "stream-cipher"
+    XOF = "xof"
     OTHER = "other"
+    UNKNOWN = "unknown"
 
 
 class CipherMode(StrEnum):
     CBC = "cbc"
+    CCM = "ccm"
+    CFB = "cfb"
     CTR = "ctr"
     ECB = "ecb"
     GCM = "gcm"
-    XTS = "xts"
+    OFB = "ofb"
+    OTHER = "other"
+    UNKNOWN = "unknown"
+
+
+class ExecutionEnvironment(StrEnum):
+    SOFTWARE_PLAIN_RAM = "software-plain-ram"
+    SOFTWARE_ENCRYPTED_RAM = "software-encrypted-ram"
+    SOFTWARE_TEE = "software-tee"
+    HARDWARE = "hardware"
+    OTHER = "other"
+    UNKNOWN = "unknown"
 
 
 class MaterialType(StrEnum):
-    IV = "iv"
-    KEY_RING = "key-ring"
+    PRIVATE_KEY = "private-key"
+    PUBLIC_KEY = "public-key"
     SECRET_KEY = "secret-key"  # noqa: S105
+    KEY = "key"
+    INITIALIZATION_VECTOR = "initialization-vector"
+    NONCE = "nonce"
+    SEED = "seed"
+    SALT = "salt"
+    PASSWORD = "password"  # noqa: S105
+    CREDENTIAL = "credential"
+    TOKEN = "token"  # noqa: S105
     OTHER = "other"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +78,21 @@ class CryptoFinding:
     asset_type: AssetType
     name: str
     primitive: CryptoPrimitive | None = None
-    variant: str | None = None
+    parameter_set_id: str | None = None
     mode: CipherMode | None = None
+    curve: str | None = None
+    padding: str | None = None
+    execution_environment: ExecutionEnvironment | None = None
+    classical_security_level: int | None = None
+    nist_quantum_security_level: int | None = None
+    oid: str | None = None
     crypto_functions: tuple[str, ...] = ()
     material_type: MaterialType | None = None
+    material_size_bits: int | None = None
+    protocol_version: str | None = None
+    csect: str | None = None
+    unresolved: bool = False
+    properties: tuple[tuple[str, str], ...] = ()
     file_path: str = ""
     line_numbers: tuple[int, ...] = ()
     symbols: tuple[str, ...] = ()

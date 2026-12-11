@@ -15,11 +15,13 @@ from .knowledge_base import (
     ICSF_SERVICES,
     KEY_MATERIAL_LABEL_RE,
     RACF_SERVICES,
+    CpacfSpec,
 )
 from .models import (
     AssetType,
     CryptoFinding,
     CryptoPrimitive,
+    ExecutionEnvironment,
     LogicalLine,
     MaterialType,
 )
@@ -38,7 +40,28 @@ _NON_EXEC_DIRECTIVES: Final = frozenset(
 )
 _MIN_BINARY_OPERANDS: Final = 2
 _CPACF_FUNC_CODE_MASK: Final = 0x7F
+_CPACF_DECRYPT_MODIFIER_BIT: Final = 0x80
 _IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\b[A-Z@#$_.][A-Z0-9@#$_.]*\b")
+
+
+def _resolve_cpacf_functions(spec: CpacfSpec, *, is_decrypt: bool) -> tuple[str, ...]:
+    if not spec.supports_decrypt_modifier:
+        return spec.functions
+    if spec.primitive is CryptoPrimitive.AE:
+        return ("decrypt", "verify") if is_decrypt else ("encrypt", "tag")
+    return ("decrypt",) if is_decrypt else ("encrypt",)
+
+
+def _classify_material_type(label: str) -> MaterialType:
+    if "NONCE" in label:
+        return MaterialType.NONCE
+    if "IV" in label:
+        return MaterialType.INITIALIZATION_VECTOR
+    if "SALT" in label:
+        return MaterialType.SALT
+    if "SEED" in label:
+        return MaterialType.SEED
+    return MaterialType.SECRET_KEY
 
 
 class HLASMCBOMListener(HLASMCryptoListener):
@@ -66,7 +89,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             return None
         return None
 
-    def _resolve_r0_function_code(self) -> int | None:
+    def _resolve_r0_function_code(self) -> tuple[int, bool] | None:
         for op, operands in reversed(self.recent_ops):
             if not operands:
                 continue
@@ -80,7 +103,10 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 imm_part = operands[1].split("(")[0]
                 val = self._parse_immediate(imm_part)
                 if val is not None:
-                    return val & _CPACF_FUNC_CODE_MASK
+                    return (
+                        val & _CPACF_FUNC_CODE_MASK,
+                        bool(val & _CPACF_DECRYPT_MODIFIER_BIT),
+                    )
 
             if (
                 op in _R0_ZERO_OPS
@@ -88,7 +114,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 and target in _R0_NAMES
                 and operands[1] in _R0_NAMES
             ):
-                return 0
+                return (0, False)
 
             if target in _R0_NAMES or op in _R0_CLOBBER_OPS:
                 break
@@ -112,40 +138,55 @@ class HLASMCBOMListener(HLASMCryptoListener):
         if op not in CPACF_DEFAULTS:
             return
 
-        func_code = self._resolve_r0_function_code()
+        resolved = self._resolve_r0_function_code()
         code_table = CPACF_FUNCTION_CODES.get(op, {})
 
-        if func_code == 0:
+        if resolved is not None and resolved[0] == 0:
             self.findings.append(
                 CryptoFinding(
                     asset_type=AssetType.ALGORITHM,
                     name=f"CPACF-{op}-Query",
                     primitive=CryptoPrimitive.OTHER,
-                    variant=f"{op}-Query",
+                    execution_environment=ExecutionEnvironment.HARDWARE,
                     crypto_functions=("other",),
+                    properties=(("cbom:hlasm:cpacf-opcode", op),),
                     file_path=self.file_path,
                     line_numbers=orig_lines,
-                    symbols=(op,),
+                    symbols=(op, "R0=0"),
                     context_snippet=snippet,
                 )
             )
             return
 
-        if func_code is not None and func_code in code_table:
+        if resolved is not None and resolved[0] in code_table:
+            func_code, is_decrypt = resolved
             spec = code_table[func_code]
-            symbols: tuple[str, ...] = (op, f"R0={func_code}")
+            raw_r0 = func_code | (_CPACF_DECRYPT_MODIFIER_BIT if is_decrypt else 0)
+            symbols: tuple[str, ...] = (op, f"R0={raw_r0}")
+            functions = _resolve_cpacf_functions(spec, is_decrypt=is_decrypt)
+            unresolved = False
         else:
             spec = CPACF_DEFAULTS[op]
             symbols = (op,)
+            functions = spec.functions
+            unresolved = True
 
+        props = (("cbom:hlasm:cpacf-opcode", op), *spec.extra_properties)
         self.findings.append(
             CryptoFinding(
                 asset_type=AssetType.ALGORITHM,
                 name=spec.variant,
                 primitive=spec.primitive,
-                variant=spec.variant,
+                parameter_set_id=spec.parameter_set_id,
                 mode=spec.mode,
-                crypto_functions=spec.functions,
+                curve=spec.curve,
+                execution_environment=ExecutionEnvironment.HARDWARE,
+                classical_security_level=spec.classical_security_level,
+                nist_quantum_security_level=spec.nist_quantum_security_level,
+                oid=spec.oid,
+                crypto_functions=functions,
+                unresolved=unresolved,
+                properties=props,
                 file_path=self.file_path,
                 line_numbers=orig_lines,
                 symbols=symbols,
@@ -169,8 +210,9 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     asset_type=AssetType.ALGORITHM,
                     name=spec.name,
                     primitive=spec.primitive,
-                    variant=token,
+                    execution_environment=spec.execution_environment,
                     crypto_functions=spec.functions,
+                    properties=(("cbom:hlasm:icsf-service", token),),
                     file_path=self.file_path,
                     line_numbers=orig_lines,
                     symbols=(op, token),
@@ -194,6 +236,10 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
                     name=spec.name,
                     material_type=spec.material_type,
+                    properties=(
+                        ("cbom:hlasm:racf-service", token),
+                        ("cbom:hlasm:material-kind", spec.service_kind),
+                    ),
                     file_path=self.file_path,
                     line_numbers=orig_lines,
                     symbols=(op, token),
@@ -218,6 +264,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             CryptoFinding(
                 asset_type=AssetType.PROTOCOL,
                 name=f"System-SSL ({sym})",
+                properties=(("cbom:hlasm:gsk-symbol", sym),),
                 file_path=self.file_path,
                 line_numbers=orig_lines,
                 symbols=(op, sym),
@@ -237,16 +284,12 @@ class HLASMCBOMListener(HLASMCryptoListener):
             return
         if not any(DC_VALUE_OPERAND_RE.match(operand) for operand in operands):
             return
-        mat_type = (
-            MaterialType.IV
-            if "IV" in label or "NONCE" in label
-            else MaterialType.SECRET_KEY
-        )
         self.findings.append(
             CryptoFinding(
                 asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
                 name=label,
-                material_type=mat_type,
+                material_type=_classify_material_type(label),
+                properties=(("cbom:hlasm:hardcoded", "true"),),
                 file_path=self.file_path,
                 line_numbers=orig_lines,
                 symbols=(label, op),

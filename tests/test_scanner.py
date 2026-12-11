@@ -19,6 +19,7 @@ from cbom_hlasm.models import (
 )
 from cbom_hlasm.normalizer import normalize_hlasm
 from cbom_hlasm.scanner import scan_hlasm_source
+from cbom_hlasm.validation import validate_cyclonedx_cbom
 
 
 def test_sample_paycrypt() -> None:
@@ -26,16 +27,18 @@ def test_sample_paycrypt() -> None:
     findings = scan_hlasm_file(sample)
     cbom = build_cyclonedx_cbom(findings, app_name="PAYROLL-CRYPTO")
 
+    assert validate_cyclonedx_cbom(cbom) == []
     assert cbom["bomFormat"] == "CycloneDX"
     assert cbom["specVersion"] == "1.6"
     assert cbom["metadata"]["component"]["name"] == "PAYROLL-CRYPTO"
     assert cbom["metadata"]["tools"]["components"][0]["version"] == __version__
 
+    assert all(c["type"] == "cryptographic-asset" for c in cbom["components"])
     names = {c["name"] for c in cbom["components"]}
     assert "AES-128-CBC" in names
     assert "SHA-512" in names
     assert "ICSF-HMAC" in names
-    assert "RACF-R_datalib (IRRSEQ00)" in names
+    assert "RACF-R_datalib (IRRSDL00)" in names
     assert "AESKEY" in names
 
     # Root application component must not be duplicated inside top-level components
@@ -111,7 +114,7 @@ def test_icsf_racf_and_dc_avoid_substring_false_positives() -> None:
     source = "\n".join(
         [
             "         L     R1,MY_CSNBHMAC_LEN",
-            "         L     R2,NOT_IRRSEQ00",
+            "         L     R2,NOT_IRRSDL00",
             "AES_PTR  DC    A(MAXLEN)",
             "KEY_PTR  DC    A(CALCLEN)",
             "AES_IV   DC    XL16'00112233445566778899AABBCCDDEEFF'",
@@ -121,9 +124,68 @@ def test_icsf_racf_and_dc_avoid_substring_false_positives() -> None:
     findings = scan_hlasm_source(source)
 
     assert {(f.asset_type, f.name, f.material_type) for f in findings} == {
-        (AssetType.RELATED_CRYPTO_MATERIAL, "AES_IV", MaterialType.IV),
+        (
+            AssetType.RELATED_CRYPTO_MATERIAL,
+            "AES_IV",
+            MaterialType.INITIALIZATION_VECTOR,
+        ),
         (AssetType.PROTOCOL, "System-SSL (GSK_ENVIRONMENT_OPEN)", None),
     }
+
+
+def test_cpacf_decrypt_modifier_bit_and_xts_schema_compliance() -> None:
+    source = "\n".join(
+        [
+            "         LHI   R0,X'12'",
+            "         KMC   R2,R4",
+            "         LHI   R0,X'92'",
+            "         KMC   R2,R4",
+            "         LHI   R0,X'94'",
+            "         KMA   R2,R4,R6",
+            "         LHI   R0,50",
+            "         KM    R2,R4",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+
+    assert findings[0].name == "AES-128-CBC"
+    assert findings[0].crypto_functions == ("encrypt",)
+    assert findings[1].name == "AES-128-CBC"
+    assert findings[1].crypto_functions == ("decrypt",)
+    assert findings[2].name == "AES-256-GCM"
+    assert findings[2].crypto_functions == ("decrypt", "verify")
+    assert findings[3].name == "AES-128-XTS"
+    assert findings[3].mode is CipherMode.OTHER
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+    # Merged AES-128-CBC component aggregates both encrypt and decrypt functions
+    aes_cbc = next(c for c in cbom["components"] if c["name"] == "AES-128-CBC")
+    assert aes_cbc["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"] == [
+        "encrypt",
+        "decrypt",
+    ]
+
+
+def test_racf_datalib_admin_and_pkiserv_services() -> None:
+    source = "\n".join(
+        [
+            "         CALL  IRRSDL00,(PARM)",
+            "         CALL  IRRSDL64,(PARM)",
+            "         CALL  IRRSEQ00,(PARM)",
+            "         CALL  IRRSPX00,(PARM)",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    names = {f.name for f in findings}
+    assert names == {
+        "RACF-R_datalib (IRRSDL00)",
+        "RACF-R_datalib (IRRSDL64)",
+        "RACF-R_admin (IRRSEQ00)",
+        "RACF-R_PKIServ (IRRSPX00)",
+    }
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
 
 
 def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
@@ -131,9 +193,9 @@ def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
         asset_type=AssetType.ALGORITHM,
         name="AES-256-GCM",
         primitive=CryptoPrimitive.AE,
-        variant="AES-256-GCM",
+        parameter_set_id="256",
         mode=CipherMode.GCM,
-        crypto_functions=("encrypt", "decrypt", "tag"),
+        crypto_functions=("encrypt", "tag"),
         file_path="a.hlasm",
         line_numbers=(10,),
         symbols=("KMA", "R0=20"),
@@ -143,12 +205,12 @@ def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
         asset_type=AssetType.ALGORITHM,
         name="AES-256-GCM",
         primitive=CryptoPrimitive.AE,
-        variant="AES-256-GCM",
+        parameter_set_id="256",
         mode=CipherMode.GCM,
-        crypto_functions=("encrypt", "decrypt", "tag"),
+        crypto_functions=("decrypt", "verify"),
         file_path="b.hlasm",
         line_numbers=(42,),
-        symbols=("KMA", "R0=20"),
+        symbols=("KMA", "R0=148"),
         context_snippet="KMA R2,R4,R6",
     )
     counter = count(1)
@@ -167,7 +229,7 @@ def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
     assert len(cbom["components"]) == 1
     comp = cbom["components"][0]
     assert comp["bom-ref"] == "crypto-id-2"
-    assert len(comp["cryptoProperties"]["detectionContext"]) == 2
+    assert len(comp["evidence"]["occurrences"]) == 2
     assert cbom["dependencies"] == [{"ref": "app-id-1", "dependsOn": ["crypto-id-2"]}]
 
 
