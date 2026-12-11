@@ -711,3 +711,39 @@ def test_phase4_parallel_scan_audit_metadata_and_cbom_merge(tmp_path: Path) -> N
         [cbom1, json.loads(cbom2_path.read_text(encoding="utf-8"))]
     )
     assert validate_cyclonedx_cbom(direct_merged) == []
+
+
+def test_review_fix1_grammar_operands_and_no_silent_remark_swallow(
+    tmp_path: Path,
+) -> None:
+    source = "\n".join(
+        [
+            "GRAMMOD  CSECT",
+            "SAVEA    DS    18F",
+            "         LHI   R0,18",
+            "         L     R0,0(R1)",  # numeric base-displacement must clear R0
+            "         KMC   R2,R4",
+            "         LHI   R0,18",
+            "         L     R0,4(,R13)",  # omitted index register must clear R0
+            "         KMC   R2,R4",
+            "         LHI   R0,-1",  # unary minus parses cleanly
+            "         CALL  CSNBSAE,(RC,RSN,,EXD,RCNT,GCMRULE),VL",  # omitted arg
+            "GCMRULE  DC    CL8'AES     ',CL8'GCM     '",
+            "AESKEY   DC    2X'0011223344556677'",  # duplicated hex literal = 128 bits
+            "         END   GRAMMOD",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    kmc_findings = [f for f in findings if f.symbols and f.symbols[0] == "KMC"]
+    assert len(kmc_findings) == 2
+    assert all(f.unresolved for f in kmc_findings)
+
+    by_name = {f.name: f for f in findings}
+    assert "AES-GCM (CSNBSAE)" in by_name
+    assert "AESKEY" in by_name
+    assert by_name["AESKEY"].material_size_bits == 128
+
+    # Genuinely malformed operand syntax is no longer silently swallowed with 0 errors
+    bad_file = tmp_path / "bad.hlasm"
+    bad_file.write_text("         CALL  (UNCLOSED\n", encoding="utf-8")
+    assert scan_paths([bad_file]).parse_errors > 0
