@@ -240,7 +240,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return rc
         rendered = json.dumps(cbom, indent=2)
     elif args.output_format == "sarif":
-        sarif = build_sarif_report(assessments, include_low=args.include_low)
+        sarif = build_sarif_report(
+            assessments,
+            include_low=args.include_low,
+            diagnostics=report.diagnostics,
+        )
         rendered = json.dumps(sarif, indent=2)
     else:
         rendered = build_markdown_report(
@@ -248,6 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             app_name=args.app_name,
             files_scanned=report.files_scanned,
             parse_errors=report.parse_errors,
+            diagnostics=report.diagnostics,
         )
 
     _write_output(rendered, args.output)

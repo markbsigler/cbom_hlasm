@@ -4,7 +4,7 @@ import copy
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Final, TypedDict, cast
+from typing import Final, NotRequired, TypedDict, cast
 
 from . import __version__
 from .cbom_builder import (
@@ -14,6 +14,7 @@ from .cbom_builder import (
     OccurrenceDict,
     PropertyDict,
 )
+from .models import ParseDiagnostic
 from .policy import PolicyAssessment, PolicyRuleId, RiskLevel
 
 _SARIF_SCHEMA: Final = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -67,6 +68,7 @@ class SarifResultDict(TypedDict):
 class SarifRunDict(TypedDict):
     tool: dict[str, object]
     results: list[SarifResultDict]
+    invocations: NotRequired[list[dict[str, object]]]
 
 
 SarifReportDict = TypedDict(
@@ -91,6 +93,7 @@ def build_sarif_report(
     assessments: Sequence[PolicyAssessment],
     *,
     include_low: bool = False,
+    diagnostics: Sequence[ParseDiagnostic] = (),
 ) -> SarifReportDict:
     """Generate a SARIF 2.1.0 report compatible with GitHub Code Scanning."""
     rules: list[dict[str, object]] = [
@@ -135,22 +138,46 @@ def build_sarif_report(
             }
         )
 
+    run: SarifRunDict = {
+        "tool": {
+            "driver": {
+                "name": "cbom-hlasm",
+                "version": __version__,
+                "informationUri": "https://github.com/CycloneDX/specification",
+                "rules": rules,
+            }
+        },
+        "results": results,
+    }
+    if diagnostics:
+        run["invocations"] = [
+            {
+                "executionSuccessful": True,
+                "toolExecutionNotifications": [
+                    {
+                        "level": "warning",
+                        "message": {"text": diag.message},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {"uri": diag.file_path},
+                                    "region": {
+                                        "startLine": diag.line,
+                                        "startColumn": diag.column + 1,
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                    for diag in diagnostics
+                ],
+            }
+        ]
+
     return {
         "$schema": _SARIF_SCHEMA,
         "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "cbom-hlasm",
-                        "version": __version__,
-                        "informationUri": "https://github.com/CycloneDX/specification",
-                        "rules": rules,
-                    }
-                },
-                "results": results,
-            }
-        ],
+        "runs": [run],
     }
 
 
@@ -160,6 +187,7 @@ def build_markdown_report(
     app_name: str = "zOS-HLASM-Application",
     files_scanned: int = 0,
     parse_errors: int = 0,
+    diagnostics: Sequence[ParseDiagnostic] = (),
 ) -> str:
     """Render an executive Markdown CBOM & PQC readiness report."""
     counts = dict.fromkeys(RiskLevel, 0)
@@ -203,6 +231,20 @@ def build_markdown_report(
             f"| {item.risk.value.upper()} | {item.quantum_status} | "
             f"{f.name} | {csect} | {loc} | {item.rule_id.value} |"
         )
+    if diagnostics:
+        lines.extend(
+            [
+                "",
+                "## Parse Diagnostics",
+                "",
+                "| File | Line | Column | Message |",
+                "| --- | ---: | ---: | --- |",
+            ]
+        )
+        for diag in diagnostics:
+            lines.append(
+                f"| `{diag.file_path}` | {diag.line} | {diag.column} | {diag.message} |"
+            )
     lines.append("")
     return "\n".join(lines)
 

@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
@@ -20,15 +21,19 @@ from cbom_hlasm import (
     merge_cyclonedx_cboms,
     scan_paths,
 )
+from cbom_hlasm import scanner as scanner_mod
 from cbom_hlasm.cli import main, scan_hlasm_file
+from cbom_hlasm.listener import HLASMCBOMListener, SymbolContext
 from cbom_hlasm.models import (
     AssetType,
     CipherMode,
     CryptoFinding,
     CryptoPrimitive,
+    LogicalLine,
     MaterialType,
+    ParseDiagnostic,
 )
-from cbom_hlasm.normalizer import SourceFormat, normalize_hlasm
+from cbom_hlasm.normalizer import SourceFormat, detect_source_format, normalize_hlasm
 from cbom_hlasm.scanner import iter_hlasm_files, scan_hlasm_source
 from cbom_hlasm.validation import validate_cyclonedx_cbom
 
@@ -1053,3 +1058,187 @@ def test_phase5_ssl_cipher_suites_icsf_padding_curves_key_labels_and_hierarchy()
     assert "csect-KEYMOD" in dep_map[app_ref]
     assert dep_map["csect-SSLMOD"]
     assert dep_map["csect-KEYMOD"]
+
+
+def test_phase6_cfg_register_meet_and_extended_zarch_ops() -> None:
+    source = "\n".join(
+        [
+            "CFGMOD   CSECT",
+            # Diamond merge with CONFLICTING R0 -> unresolved
+            "         LTR   R2,R2",
+            "         BZ    USEDES",
+            "         LHI   R0,18",
+            "         B     MERGE1",
+            "USEDES   LHI   R0,1",
+            "MERGE1   KMC   R2,R4",
+            # Diamond merge with AGREEING R0 -> AES-128-CBC
+            "         LTR   R3,R3",
+            "         BZ    SAME2",
+            "         LHI   R0,18",
+            "         B     MERGE2",
+            "SAME2    LHI   R0,18",
+            "MERGE2   KMC   R2,R4",
+            # NILL clears decrypt bit (0x92 & 0x7F -> 0x12 encrypt)
+            "         LHI   R0,X'92'",
+            "         NILL  R0,X'7F'",
+            "         KMC   R2,R4",
+            # LLILF + AHI arithmetic -> 18 + 2 = 20 (AES-256-CBC)
+            "         LLILF R0,18",
+            "         AHI   R0,2",
+            "         KMC   R2,R4",
+            "         END   CFGMOD",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    assert [f.name for f in findings] == [
+        "CPACF-KMC-BlockCipher",
+        "AES-128-CBC",
+        "AES-128-CBC",
+        "AES-256-CBC",
+    ]
+    assert findings[0].unresolved is True
+    assert findings[1].unresolved is False
+    assert findings[2].crypto_functions == ("encrypt",)
+    assert findings[3].parameter_set_id == "256"
+
+
+def test_phase6_reentrant_mfe_mfl_and_r1_plist_tracing() -> None:
+    source = "\n".join(
+        [
+            "REENT    CSECT",
+            # Dynamic MF=(E,DYNPL) populated via LA + ST
+            "         LA    R2,AESRULE",
+            "         ST    R2,DYNPL+8",
+            "         LA    R3,PAYKEYL",
+            "         ST    R3,DYNPL+12",
+            "         CALL  CSNBSAE,MF=(E,DYNPL)",
+            # Static MF=L list + MF=(E,STATPL)
+            "         CALL  CSNBOWH,MF=(E,STATPL)",
+            # Multi-line DC A(...) + LA R1 + BASR R14,R15
+            "         LA    R1,ADDRPL",
+            "         L     R15,=V(CSNBSAE)",
+            "         BASR  R14,R15",
+            "AESRULE  DC    CL8'AES     ',CL8'GCM     '",
+            "SHARULE  DC    CL8'SHA-256 '",
+            "PAYKEYL  DC    CL64'PROD.REENT.AES.KEY'",
+            "DYNPL    DS    8F",
+            "STATPL   CALL  ,(RC,RSN,SHARULE),MF=L",
+            "ADDRPL   DC    A(RC)",
+            "         DC    A(AESRULE)",
+            "         END   REENT",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    by_name = {f.name: f for f in findings}
+
+    assert "AES-GCM (CSNBSAE)" in by_name
+    assert sum(1 for f in findings if f.name == "AES-GCM (CSNBSAE)") == 2
+    assert "SHA-256 (CSNBOWH)" in by_name
+    assert "ICSF-Key-Label (PROD.REENT.AES.KEY)" in by_name
+
+
+def test_phase6_sysprint_listing_auto_detection_and_xref_exclusion() -> None:
+    listing = "\n".join(
+        [
+            "1                                         HIGH LEVEL ASSEMBLER  PAGE 1",
+            "  ACTIVE USINGS: NONE",
+            "  LOC  OBJECT CODE    ADDR1 ADDR2  STMT   SOURCE STATEMENT",
+            "000000                00000 00040     1 PAYLIST  CSECT",
+            "000000 4100 0012            00012     2          LHI   R0,18",
+            "000004 B92F 0024                      3          KMC   R2,R4",
+            "                                      4          COPY  AESRULES",
+            "000008 C1C5E240                       5+RULEARY  DC    CL8'AES     '",
+            "000010 00000000                       6+         CALL  CSNBSAE,(RULEARY)",
+            "1ORDINARY SYMBOL AND LITERAL CROSS REFERENCE                    PAGE 2",
+            "000000 00000000                       7          CALL  CSNBSYE,(DES)",
+        ]
+    )
+    assert detect_source_format(listing) is SourceFormat.LISTING
+    findings = scan_hlasm_source(listing, source_format=SourceFormat.AUTO)
+    by_name = {f.name: f for f in findings}
+
+    assert "AES-128-CBC" in by_name
+    assert by_name["AES-128-CBC"].csect == "PAYLIST"
+    assert by_name["AES-128-CBC"].line_numbers == (6,)
+    assert "AES (CSNBSAE)" in by_name
+    assert by_name["AES (CSNBSAE)"].line_numbers == (9,)
+    # Cross-reference section after ORDINARY SYMBOL... must not be scanned
+    assert not any("CSNBSYE" in f.name for f in findings)
+
+
+def test_phase6_copybook_cache_and_structured_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    maclib = tmp_path / "maclib"
+    maclib.mkdir()
+    shared_copy = maclib / "SHAREDCP.cpy"
+    shared_copy.write_text("AESFUNC  EQU   20\n", encoding="utf-8")
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    for i in range(3):
+        (src_dir / f"prog{i}.asm").write_text(
+            "\n".join(
+                [
+                    f"PROG{i}    CSECT",
+                    "         COPY  SHAREDCP",
+                    "         LHI   R0,AESFUNC",
+                    "         KMC   R2,R4",
+                    "         END",
+                ]
+            ),
+            encoding="utf-8",
+        )
+    # Include one line with a syntax error to verify structured ParseDiagnostic
+    (src_dir / "bad.asm").write_text(
+        "BADMOD   CSECT\n         LHI   R0,(1+2\n", encoding="utf-8"
+    )
+
+    parsed_files: list[str] = []
+    orig_run = scanner_mod._run_listener
+
+    def spy_run(
+        normalized_text: str,
+        line_map: Mapping[int, LogicalLine],
+        *,
+        file_path: str,
+        initial_symbols: SymbolContext | None = None,
+    ) -> tuple[HLASMCBOMListener, tuple[ParseDiagnostic, ...]]:
+        parsed_files.append(file_path)
+        return orig_run(
+            normalized_text,
+            line_map,
+            file_path=file_path,
+            initial_symbols=initial_symbols,
+        )
+
+    monkeypatch.setattr(scanner_mod, "_run_listener", spy_run)
+
+    report = scan_paths([src_dir], copybook_paths=[maclib], jobs=1)
+
+    # SHAREDCP parsed exactly once despite being COPY'd by 3 programs
+    copy_parses = [p for p in parsed_files if p.endswith("SHAREDCP.cpy")]
+    assert len(copy_parses) == 1
+    assert sum(1 for f in report.findings if f.name == "AES-256-CBC") == 3
+
+    # Structured ParseDiagnostic mapped to line 2 and surfaced in SARIF + Markdown
+    assert report.parse_errors == len(report.diagnostics) >= 1
+    diag = report.diagnostics[0]
+    assert diag.file_path.endswith("bad.asm")
+    assert diag.line == 2
+
+    assessments = evaluate_findings(report.findings)
+    sarif = build_sarif_report(assessments, diagnostics=report.diagnostics)
+    assert "invocations" in sarif["runs"][0]
+    notifications = sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+    assert isinstance(notifications, list)
+    assert len(notifications) == len(report.diagnostics)
+
+    md = build_markdown_report(
+        assessments,
+        files_scanned=report.files_scanned,
+        parse_errors=report.parse_errors,
+        diagnostics=report.diagnostics,
+    )
+    assert "## Parse Diagnostics" in md
+    assert "bad.asm" in md

@@ -8,6 +8,7 @@ except PackageNotFoundError:
     __version__ = "0.0.0.dev0"
 
 from .cbom_builder import build_cyclonedx_cbom
+from .models import ParseDiagnostic
 from .normalizer import SourceFormat
 from .policy import (
     PolicyAssessment,
@@ -32,6 +33,7 @@ from .scanner import (
 from .validation import validate_cyclonedx_cbom
 
 __all__ = [
+    "ParseDiagnostic",
     "PolicyAssessment",
     "PolicyRuleId",
     "RiskLevel",

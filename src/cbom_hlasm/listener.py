@@ -5,6 +5,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
+from ._cfg import (
+    RegState,
+    StaticSymbols,
+    compute_csect_entry_states,
+    normalize_reg,
+)
 from ._expr import (
     compute_dc_bit_length,
     eval_hlasm_expr,
@@ -44,31 +50,15 @@ from .models import (
     MaterialType,
 )
 
-_REG_IMM_LOAD_OPS: Final = frozenset(
-    {"LA", "LAY", "LHI", "LGHI", "LLILL", "LFI", "LGFI", "IILF"}
-)
-_REG_MEM_LOAD_OPS: Final = frozenset({"L", "LG", "LH", "LGH", "LLGF", "LY"})
-_REG_COPY_OPS: Final = frozenset({"LR", "LGR", "LLGFR", "LTR", "LTGR"})
-_REG_ZERO_OPS: Final = frozenset({"XR", "SR", "SLR", "XGR", "SGR"})
-_REG_OR_IMM_OPS: Final = frozenset({"OILL", "OILF", "OILH"})
+_REG_MEM_LOAD_OPS: Final = frozenset({"L", "LG", "LH", "LGH", "LLGF", "LY", "LARL"})
 _INDIRECT_CALL_OPS: Final = frozenset({"BASR", "BALR", "BASSM"})
 _DIRECT_EP_OPS: Final = frozenset(
     {"LINK", "LINKX", "ATTACH", "ATTACHX", "XCTL", "XCTLX"}
 )
-_VOLATILE_CALL_OPS: Final = (
-    frozenset({"CALL", "BAL", "BALR", "BAS", "BASR", "BASSM", "BRAS", "BRASL", "SVC"})
-    | _DIRECT_EP_OPS
-)
-_LA_OPS: Final = frozenset({"LA", "LAY"})
-_LA_INDEXED_RE: Final[re.Pattern[str]] = re.compile(r"^(.+?)\(([^()]*)\)$")
-_OILH_SHIFT: Final = 16
-_OILH_MASK: Final = 0xFFFF
-_UNCOND_BRANCH_OPS: Final = frozenset({"B", "BR", "J", "JLU", "BCR"})
 _SECTION_DIRECTIVES: Final = frozenset({"CSECT", "RSECT", "START"})
 _SYSTEM_SSL_OPS: Final = (
     frozenset({"CALL", "DC", "BRASL"}) | _INDIRECT_CALL_OPS | _DIRECT_EP_OPS
 )
-_VOLATILE_REGS: Final = frozenset({"R0", "R1", "R14", "R15"})
 _MIN_BINARY_OPERANDS: Final = 2
 _CPACF_FUNC_CODE_MASK: Final = 0x7F
 _CPACF_DECRYPT_MODIFIER_BIT: Final = 0x80
@@ -76,8 +66,11 @@ _CPACF_BYTE_MASK: Final = 0xFF
 _HEX_KEY_MIN_BITS: Final = 64
 _MAX_EQU_PASSES: Final = 4
 _IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\b[A-Z@#$_.][A-Z0-9@#$_.]*\b")
-_REG_RE: Final[re.Pattern[str]] = re.compile(r"^R?([0-9]|1[0-5])$")
 _EP_KW_RE: Final[re.Pattern[str]] = re.compile(r"^EP=([A-Z@#$_.][A-Z0-9@#$_.]*)$")
+_MF_E_RE: Final[re.Pattern[str]] = re.compile(r"^MF=\(E,\(?([A-Z@#$_.0-9]+)\)?\)$")
+_DC_ADDR_LIST_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:\d*)(?:A|AD|AL4|AL8)\(([^()]+)\)$"
+)
 _DC_CHAR_OPERAND_RE: Final[re.Pattern[str]] = re.compile(
     r"^(?:\d*)C(?:L(?P<len>\d+))?'(?P<val>[^']*)'$"
 )
@@ -130,26 +123,7 @@ class SymbolContext:
     vcon_map: dict[str, str] = field(default_factory=dict)
     dc_strings: dict[str, str] = field(default_factory=dict)
     dc_key_labels: dict[str, str] = field(default_factory=dict)
-
-
-def _normalize_reg(token: str) -> str | None:
-    match = _REG_RE.match(token.strip().upper())
-    return f"R{match.group(1)}" if match else None
-
-
-def _eval_la_operand(operand: str, symbols: Mapping[str, int]) -> int | None:
-    """Evaluate LA/LAY operand as a constant only when no non-zero register is added."""
-    direct = eval_hlasm_expr(operand, symbols)
-    if direct is not None:
-        return direct
-    match = _LA_INDEXED_RE.match(operand)
-    if match is None:
-        return None
-    disp, inner = match.group(1), match.group(2)
-    regs = [part.strip() for part in inner.split(",") if part.strip()]
-    if regs and all(_normalize_reg(reg) == "R0" for reg in regs):
-        return eval_hlasm_expr(disp, symbols)
-    return None
+    addr_list_syms: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _resolve_cpacf_functions(spec: CpacfSpec, *, is_decrypt: bool) -> tuple[str, ...]:
@@ -203,13 +177,15 @@ class HLASMCBOMListener(HLASMCryptoListener):
         self.dc_key_labels: dict[str, str] = (
             dict(initial_symbols.dc_key_labels) if initial_symbols else {}
         )
+        self.addr_list_syms: dict[str, tuple[str, ...]] = (
+            dict(initial_symbols.addr_list_syms) if initial_symbols else {}
+        )
         self._statements: list[_ParsedStmt] = []
         self._vcon_defs: dict[str, tuple[str, _ParsedStmt, str | None]] = {}
         self._deferred_loads: list[tuple[str, _ParsedStmt, str | None]] = []
         self._called_services: set[str] = set()
         self._current_csect: str | None = None
-        self._reg_ints: dict[str, int] = {}
-        self._reg_syms: dict[str, str] = {}
+        self._reg_state: RegState = RegState()
 
     def export_symbols(self) -> SymbolContext:
         """Return symbol tables collected during parsing (for COPY propagation)."""
@@ -220,6 +196,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
             vcon_map=dict(self.vcon_map),
             dc_strings=dict(self.dc_strings),
             dc_key_labels=dict(self.dc_key_labels),
+            addr_list_syms=dict(self.addr_list_syms),
         )
 
     def _resolve_source_location(
@@ -275,6 +252,33 @@ class HLASMCBOMListener(HLASMCryptoListener):
             if not progressed:
                 break
 
+    def _record_dc_char_operand(self, label: str, operand: str) -> None:
+        char_match = _DC_CHAR_OPERAND_RE.match(operand)
+        if char_match is None:
+            return
+        raw_val = char_match.group("val").strip()
+        if not raw_val:
+            return
+        self.dc_strings[label] = raw_val
+        declared_len = int(char_match.group("len")) if char_match.group("len") else None
+        if (
+            declared_len == _ICSF_KEY_LABEL_LEN
+            and _ICSF_KEY_LABEL_RE.fullmatch(raw_val)
+            and raw_val not in ICSF_RULE_KEYWORDS
+            and raw_val not in ICSF_RULE_MODES
+        ):
+            self.dc_key_labels[label] = raw_val
+
+    def _extract_addr_list_tokens(self, operands: Sequence[str]) -> list[str]:
+        addr_syms: list[str] = []
+        for operand in operands:
+            addr_match = _DC_ADDR_LIST_RE.match(operand)
+            if addr_match is not None:
+                for tok in _IDENTIFIER_RE.findall(addr_match.group(1)):
+                    if tok not in addr_syms:
+                        addr_syms.append(tok)
+        return addr_syms
+
     def _record_dc_symbols(self, stmt: _ParsedStmt, csect: str | None) -> None:
         rule_tokens = extract_dc_rule_tokens(stmt.operands)
         if rule_tokens:
@@ -285,90 +289,156 @@ class HLASMCBOMListener(HLASMCryptoListener):
             self.dc_ints[stmt.label] = int_val
 
         for operand in stmt.operands:
-            char_match = _DC_CHAR_OPERAND_RE.match(operand)
-            if char_match is not None:
-                raw_val = char_match.group("val").strip()
-                if raw_val:
-                    self.dc_strings[stmt.label] = raw_val
-                    declared_len = (
-                        int(char_match.group("len"))
-                        if char_match.group("len")
-                        else None
-                    )
-                    if (
-                        declared_len == _ICSF_KEY_LABEL_LEN
-                        and _ICSF_KEY_LABEL_RE.fullmatch(raw_val)
-                        and raw_val not in ICSF_RULE_KEYWORDS
-                        and raw_val not in ICSF_RULE_MODES
-                    ):
-                        self.dc_key_labels[stmt.label] = raw_val
+            self._record_dc_char_operand(stmt.label, operand)
             target = extract_vcon_target(operand)
             if target is not None:
                 self.vcon_map[stmt.label] = target
                 self._vcon_defs[stmt.label] = (target, stmt, csect)
 
+        addr_syms = self._extract_addr_list_tokens(stmt.operands)
+        if addr_syms:
+            self.addr_list_syms[stmt.label] = tuple(addr_syms)
+
     def _collect_symbol_tables(self) -> None:
         self._resolve_equ_symbols()
         csect: str | None = None
+        last_addr_label: str | None = None
         for stmt in self._statements:
             if stmt.op in _SECTION_DIRECTIVES and stmt.label:
                 csect = stmt.label
-                continue
-            if stmt.op != "DC" or not stmt.label or not stmt.operands:
-                continue
-            self._record_dc_symbols(stmt, csect)
+                last_addr_label = None
+            elif stmt.op == "CALL" and stmt.label and "MF=L" in stmt.operands:
+                joined = ",".join(o for o in stmt.operands if o != "MF=L")
+                syms = tuple(dict.fromkeys(_IDENTIFIER_RE.findall(joined)))
+                if syms:
+                    self.addr_list_syms[stmt.label] = syms
+                last_addr_label = None
+            elif stmt.op == "DC" and stmt.operands:
+                last_addr_label = self._collect_dc_stmt(stmt, csect, last_addr_label)
+            else:
+                last_addr_label = None
 
-    def _analyze_statements(self) -> None:
+    def _collect_dc_stmt(
+        self, stmt: _ParsedStmt, csect: str | None, last_addr_label: str | None
+    ) -> str | None:
+        if stmt.label:
+            self._record_dc_symbols(stmt, csect)
+            return stmt.label if stmt.label in self.addr_list_syms else None
+        if last_addr_label is not None:
+            extra = self._extract_addr_list_tokens(stmt.operands)
+            if extra:
+                merged = dict.fromkeys((*self.addr_list_syms[last_addr_label], *extra))
+                self.addr_list_syms[last_addr_label] = tuple(merged)
+        return last_addr_label
+
+    def _split_csect_groups(self) -> list[tuple[str | None, list[_ParsedStmt]]]:
+        groups: list[tuple[str | None, list[_ParsedStmt]]] = []
+        current_csect: str | None = None
+        current_stmts: list[_ParsedStmt] = []
         for stmt in self._statements:
             if stmt.op in _SECTION_DIRECTIVES:
+                if current_stmts:
+                    groups.append((current_csect, current_stmts))
+                    current_stmts = []
                 if stmt.label:
-                    self._current_csect = stmt.label
-                self._reg_ints.clear()
-                self._reg_syms.clear()
+                    current_csect = stmt.label
                 continue
+            current_stmts.append(stmt)
+        if current_stmts:
+            groups.append((current_csect, current_stmts))
+        return groups
 
-            if stmt.op == "EQU":
+    def _resolve_plist_names(self, stmt: _ParsedStmt) -> list[str]:
+        plist_names: list[str] = []
+        for operand in stmt.operands:
+            mf_match = _MF_E_RE.match(operand)
+            if mf_match is None:
                 continue
-
-            joined_operands = ",".join(stmt.operands)
-            operand_tokens = tuple(
-                dict.fromkeys(_IDENTIFIER_RE.findall(joined_operands))
+            raw_target = mf_match.group(1)
+            reg = normalize_reg(raw_target)
+            target = (
+                self._reg_state.syms[reg]
+                if (reg is not None and reg in self._reg_state.syms)
+                else raw_target
             )
+            plist_names.append(target)
+        if stmt.op in _INDIRECT_CALL_OPS and "R1" in self._reg_state.syms:
+            r1_sym = self._reg_state.syms["R1"]
+            if r1_sym not in plist_names:
+                plist_names.append(r1_sym)
+        return plist_names
 
-            self._check_cpacf(stmt)
+    def _expand_plist_tokens(
+        self, stmt: _ParsedStmt, operand_tokens: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        plist_names = self._resolve_plist_names(stmt)
+        if not plist_names:
+            return operand_tokens
 
-            if stmt.op == "DC":
-                self._check_hardcoded_material(stmt)
-                self._check_system_ssl(stmt, joined_operands, operand_tokens)
-                self._check_attls(stmt, operand_tokens)
-                continue
+        seen = dict.fromkeys(operand_tokens)
+        for plist in plist_names:
+            for sym in self.addr_list_syms.get(plist, ()):
+                seen.setdefault(sym, None)
+            for sym in sorted(self._reg_state.plist_syms.get(plist, frozenset())):
+                seen.setdefault(sym, None)
+        return tuple(seen)
 
-            if stmt.op == "DS":
-                continue
+    def _analyze_statements(self) -> None:
+        known_data_syms = frozenset(
+            set(self.dc_rule_tokens)
+            | set(self.dc_key_labels)
+            | set(self.dc_strings)
+            | set(self.addr_list_syms)
+        )
+        static = StaticSymbols(
+            equ_symbols=self.equ_symbols,
+            dc_ints=self.dc_ints,
+            vcon_map=self.vcon_map,
+            known_data_syms=known_data_syms,
+        )
+        for csect_name, csect_stmts in self._split_csect_groups():
+            self._current_csect = csect_name
+            entry_states = compute_csect_entry_states(csect_stmts, static)
+            for stmt, state in zip(csect_stmts, entry_states, strict=True):
+                self._reg_state = state
+                self._analyze_single_statement(stmt)
 
-            if stmt.op == "LOAD":
-                for operand in stmt.operands:
-                    ep_match = _EP_KW_RE.match(operand)
-                    if ep_match:
-                        self._deferred_loads.append(
-                            (ep_match.group(1), stmt, self._current_csect)
-                        )
-                self._update_register_state(stmt)
-                continue
+    def _analyze_single_statement(self, stmt: _ParsedStmt) -> None:
+        if stmt.op in {"EQU", "DS"}:
+            return
 
-            # Resolve EP=TARGET on LINK/ATTACH/XCTL and indirect BASR/BALR calls.
-            resolved_targets = self._extract_call_targets(stmt, operand_tokens)
-            self._check_icsf(stmt, resolved_targets, operand_tokens)
-            self._check_racf(stmt, resolved_targets)
-            self._check_system_ssl(
-                stmt,
-                joined_operands,
-                operand_tokens,
-                extra_syms=resolved_targets,
-            )
+        joined_operands = ",".join(stmt.operands)
+        operand_tokens = tuple(dict.fromkeys(_IDENTIFIER_RE.findall(joined_operands)))
+
+        self._check_cpacf(stmt)
+
+        if stmt.op == "DC":
+            self._check_hardcoded_material(stmt)
+            self._check_system_ssl(stmt, joined_operands, operand_tokens)
             self._check_attls(stmt, operand_tokens)
+            return
 
-            self._update_register_state(stmt)
+        if stmt.op == "LOAD":
+            for operand in stmt.operands:
+                ep_match = _EP_KW_RE.match(operand)
+                if ep_match:
+                    self._deferred_loads.append(
+                        (ep_match.group(1), stmt, self._current_csect)
+                    )
+            return
+
+        # Expand MF=(E,PLIST), MF=L, DC A(...), and R1 parameter lists for calls.
+        expanded_tokens = self._expand_plist_tokens(stmt, operand_tokens)
+        resolved_targets = self._extract_call_targets(stmt, operand_tokens)
+        self._check_icsf(stmt, resolved_targets, expanded_tokens)
+        self._check_racf(stmt, resolved_targets)
+        self._check_system_ssl(
+            stmt,
+            joined_operands,
+            expanded_tokens,
+            extra_syms=resolved_targets,
+        )
+        self._check_attls(stmt, expanded_tokens)
 
     def _extract_call_targets(
         self, stmt: _ParsedStmt, operand_tokens: tuple[str, ...]
@@ -376,9 +446,9 @@ class HLASMCBOMListener(HLASMCryptoListener):
         targets: list[str] = []
 
         if stmt.op in _INDIRECT_CALL_OPS and len(stmt.operands) >= _MIN_BINARY_OPERANDS:
-            target_reg = _normalize_reg(stmt.operands[1])
-            if target_reg and target_reg in self._reg_syms:
-                sym = self._reg_syms[target_reg]
+            target_reg = normalize_reg(stmt.operands[1])
+            if target_reg and target_reg in self._reg_state.syms:
+                sym = self._reg_state.syms[target_reg]
                 targets.append(sym)
                 self._called_services.add(sym)
 
@@ -399,100 +469,12 @@ class HLASMCBOMListener(HLASMCryptoListener):
 
         return tuple(targets)
 
-    def _set_reg_int(self, reg: str, value: int | None) -> None:
-        self._reg_syms.pop(reg, None)
-        if value is None:
-            self._reg_ints.pop(reg, None)
-        else:
-            self._reg_ints[reg] = value
-
-    def _set_reg_sym(self, reg: str, sym: str) -> None:
-        self._reg_ints.pop(reg, None)
-        self._reg_syms[reg] = sym
-
-    def _update_reg_mem_load(self, dst: str, src_op: str) -> None:
-        vcon_target = extract_vcon_target(src_op)
-        if vcon_target is not None:
-            self._set_reg_sym(dst, vcon_target)
-            return
-        base_sym = src_op.split("(", maxsplit=1)[0]
-        if base_sym in self.vcon_map:
-            self._set_reg_sym(dst, self.vcon_map[base_sym])
-            return
-        lit_int = extract_literal_int(src_op, self.equ_symbols)
-        if lit_int is not None:
-            self._set_reg_int(dst, lit_int)
-            return
-        self._set_reg_int(dst, self.dc_ints.get(base_sym))
-
-    def _update_reg_alu_op(self, op: str, dst: str, operands: tuple[str, ...]) -> None:
-        has_src = len(operands) >= _MIN_BINARY_OPERANDS
-        if op in _REG_IMM_LOAD_OPS and has_src:
-            val = (
-                _eval_la_operand(operands[1], self.equ_symbols)
-                if op in _LA_OPS
-                else eval_hlasm_expr(operands[1], self.equ_symbols)
-            )
-            self._set_reg_int(dst, val)
-        elif op in _REG_ZERO_OPS and len(operands) == _MIN_BINARY_OPERANDS:
-            val = 0 if _normalize_reg(operands[1]) == dst else None
-            self._set_reg_int(dst, val)
-        elif op in _REG_COPY_OPS and has_src:
-            src = _normalize_reg(operands[1])
-            if src is not None and src in self._reg_syms:
-                self._set_reg_sym(dst, self._reg_syms[src])
-            else:
-                self._set_reg_int(dst, self._reg_ints.get(src) if src else None)
-        elif op in _REG_OR_IMM_OPS and has_src:
-            imm = eval_hlasm_expr(operands[1], self.equ_symbols)
-            cur = self._reg_ints.get(dst)
-            if cur is not None and imm is not None:
-                shifted = ((imm & _OILH_MASK) << _OILH_SHIFT) if op == "OILH" else imm
-                self._set_reg_int(dst, cur | shifted)
-            else:
-                self._set_reg_int(dst, None)
-        elif op in _REG_MEM_LOAD_OPS and has_src:
-            self._update_reg_mem_load(dst, operands[1])
-        elif op not in CPACF_DEFAULTS:
-            self._set_reg_int(dst, None)
-
-    def _clear_volatile_regs(self) -> None:
-        for reg in _VOLATILE_REGS:
-            self._reg_ints.pop(reg, None)
-            self._reg_syms.pop(reg, None)
-
-    def _update_register_state(self, stmt: _ParsedStmt) -> None:
-        op = stmt.op
-        operands = stmt.operands
-
-        if op in _UNCOND_BRANCH_OPS or (
-            op == "BC" and operands and operands[0] in {"15", "X'F'"}
-        ):
-            self._reg_ints.clear()
-            self._reg_syms.clear()
-            return
-
-        if op == "LOAD":
-            self._clear_volatile_regs()
-            for operand in operands:
-                ep_match = _EP_KW_RE.match(operand)
-                if ep_match:
-                    self._set_reg_sym("R0", ep_match.group(1))
-            return
-
-        if op in _VOLATILE_CALL_OPS:
-            self._clear_volatile_regs()
-            return
-
-        if operands and (dst := _normalize_reg(operands[0])) is not None:
-            self._update_reg_alu_op(op, dst, operands)
-
     def _check_cpacf(self, stmt: _ParsedStmt) -> None:
         op = stmt.op
         if op not in CPACF_DEFAULTS:
             return
 
-        r0_val = self._reg_ints.get("R0")
+        r0_val = self._reg_state.ints.get("R0")
         raw_byte = (r0_val & _CPACF_BYTE_MASK) if r0_val is not None else None
         code_table = CPACF_FUNCTION_CODES.get(op, {})
 

@@ -74,6 +74,16 @@ class LogicalLine:
 
 
 @dataclass(frozen=True, slots=True)
+class ParseDiagnostic:
+    """Structured lexer/parser syntax diagnostic mapped to original source lines."""
+
+    file_path: str
+    line: int
+    column: int
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class CipherSuiteSpec:
     """TLS/SSL cipher suite metadata for CycloneDX protocolProperties.cipherSuites."""
 

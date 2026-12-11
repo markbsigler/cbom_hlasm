@@ -16,13 +16,13 @@ from antlr4.error.ErrorListener import ErrorListener
 from .generated.HLASMCryptoLexer import HLASMCryptoLexer
 from .generated.HLASMCryptoParser import HLASMCryptoParser
 from .listener import HLASMCBOMListener, SymbolContext
-from .models import CryptoFinding, LogicalLine
+from .models import CryptoFinding, LogicalLine, ParseDiagnostic
 from .normalizer import SourceFormat, normalize_hlasm
 
 logger = logging.getLogger(__name__)
 
 HLASM_EXTENSIONS: Final[frozenset[str]] = frozenset(
-    {".asm", ".hlasm", ".s", ".mac", ".cpy"}
+    {".asm", ".hlasm", ".s", ".mac", ".cpy", ".lst"}
 )
 _COPYBOOK_SUFFIXES: Final[tuple[str, ...]] = (
     "",
@@ -46,6 +46,7 @@ class ScanReport:
     files_scanned: int
     parse_errors: int
     unresolved_count: int
+    diagnostics: tuple[ParseDiagnostic, ...] = ()
 
     def to_metadata_properties(self) -> tuple[tuple[str, str], ...]:
         """Return CycloneDX metadata.properties entries summarizing the scan."""
@@ -57,12 +58,25 @@ class ScanReport:
         )
 
 
-class _LoggingErrorListener(ErrorListener):
-    """Routes ANTLR4 syntax diagnostics to Python logging instead of raw stderr."""
+@dataclass(frozen=True, slots=True)
+class _CopybookCacheEntry:
+    symbols: SymbolContext
+    results: tuple[
+        tuple[Path, tuple[CryptoFinding, ...], tuple[ParseDiagnostic, ...]], ...
+    ]
 
-    def __init__(self, file_path: str) -> None:
+
+class _LoggingErrorListener(ErrorListener):
+    """Routes ANTLR4 syntax diagnostics to Python logging and structured records."""
+
+    def __init__(self, file_path: str, line_map: Mapping[int, LogicalLine]) -> None:
         self._file_path = file_path
-        self.error_count = 0
+        self._line_map = line_map
+        self.diagnostics: list[ParseDiagnostic] = []
+
+    @property
+    def error_count(self) -> int:
+        return len(self.diagnostics)
 
     def syntaxError(  # noqa: N802, PLR0913, PLR0917
         self,
@@ -73,8 +87,17 @@ class _LoggingErrorListener(ErrorListener):
         msg: str,
         e: object,  # noqa: ARG002
     ) -> None:
-        self.error_count += 1
-        logger.debug("%s:%d:%d: %s", self._file_path, line, column, msg)
+        orig_info = self._line_map.get(line)
+        orig_line = orig_info.start_line if orig_info is not None else line
+        self.diagnostics.append(
+            ParseDiagnostic(
+                file_path=self._file_path,
+                line=orig_line,
+                column=column,
+                message=msg,
+            )
+        )
+        logger.debug("%s:%d:%d: %s", self._file_path, orig_line, column, msg)
 
 
 def _resolve_copybook_path(
@@ -101,15 +124,25 @@ def _resolve_copybook_path(
     return None
 
 
+def _merge_symbol_context(target: SymbolContext, source: SymbolContext) -> None:
+    target.equ_symbols.update(source.equ_symbols)
+    target.dc_rule_tokens.update(source.dc_rule_tokens)
+    target.dc_ints.update(source.dc_ints)
+    target.vcon_map.update(source.vcon_map)
+    target.dc_strings.update(source.dc_strings)
+    target.dc_key_labels.update(source.dc_key_labels)
+    target.addr_list_syms.update(source.addr_list_syms)
+
+
 def _run_listener(
     normalized_text: str,
     line_map: Mapping[int, LogicalLine],
     *,
     file_path: str,
     initial_symbols: SymbolContext | None = None,
-) -> tuple[HLASMCBOMListener, int]:
+) -> tuple[HLASMCBOMListener, tuple[ParseDiagnostic, ...]]:
     input_stream = InputStream(normalized_text)
-    error_listener = _LoggingErrorListener(file_path)
+    error_listener = _LoggingErrorListener(file_path, line_map)
 
     lexer = HLASMCryptoLexer(input_stream)
     lexer.removeErrorListeners()
@@ -127,20 +160,24 @@ def _run_listener(
         initial_symbols=initial_symbols,
     )
     ParseTreeWalker().walk(listener, tree)
-    return listener, error_listener.error_count
+    return listener, tuple(error_listener.diagnostics)
 
 
-def _load_copybook_symbols(
+_CopyResult = tuple[Path, tuple[CryptoFinding, ...], tuple[ParseDiagnostic, ...]]
+
+
+def _load_copybook_symbols(  # noqa: PLR0913
     normalized_text: str,
     *,
     copybook_paths: Sequence[Path],
     encoding: str,
     source_format: SourceFormat,
     seen: set[Path],
-) -> tuple[SymbolContext, list[tuple[Path, list[CryptoFinding], int]]]:
+    cache: dict[Path, _CopybookCacheEntry] | None = None,
+) -> tuple[SymbolContext, list[_CopyResult]]:
     """Pre-scan COPY members referenced by *normalized_text* and collect symbols."""
     merged = SymbolContext()
-    copy_results: list[tuple[Path, list[CryptoFinding], int]] = []
+    copy_results: list[_CopyResult] = []
     if not copybook_paths:
         return merged, copy_results
 
@@ -157,6 +194,13 @@ def _load_copybook_symbols(
         if canonical in seen:
             continue
         seen.add(canonical)
+
+        if cache is not None and canonical in cache:
+            entry = cache[canonical]
+            _merge_symbol_context(merged, entry.symbols)
+            copy_results.extend(entry.results)
+            continue
+
         raw_copy = resolved.read_text(encoding=encoding, errors="replace")
         norm_copy, copy_line_map = normalize_hlasm(
             raw_copy, source_format=source_format
@@ -167,9 +211,9 @@ def _load_copybook_symbols(
             encoding=encoding,
             source_format=source_format,
             seen=seen,
+            cache=cache,
         )
-        copy_results.extend(nested_results)
-        copy_listener, copy_errors = _run_listener(
+        copy_listener, copy_diags = _run_listener(
             norm_copy,
             copy_line_map,
             file_path=str(resolved),
@@ -177,25 +221,29 @@ def _load_copybook_symbols(
         )
 
         exported = copy_listener.export_symbols()
-        merged.equ_symbols.update(exported.equ_symbols)
-        merged.dc_rule_tokens.update(exported.dc_rule_tokens)
-        merged.dc_ints.update(exported.dc_ints)
-        merged.vcon_map.update(exported.vcon_map)
-        merged.dc_strings.update(exported.dc_strings)
-        merged.dc_key_labels.update(exported.dc_key_labels)
-        copy_results.append((canonical, list(copy_listener.findings), copy_errors))
+        combined_results: list[_CopyResult] = [
+            *nested_results,
+            (canonical, tuple(copy_listener.findings), copy_diags),
+        ]
+        if cache is not None:
+            cache[canonical] = _CopybookCacheEntry(
+                symbols=exported, results=tuple(combined_results)
+            )
+        _merge_symbol_context(merged, exported)
+        copy_results.extend(combined_results)
 
     return merged, copy_results
 
 
-def _scan_source_detailed(
+def _scan_source_detailed(  # noqa: PLR0913
     raw_source: str,
     *,
     file_path: str = "<memory>",
     source_format: SourceFormat = SourceFormat.AUTO,
     copybook_paths: Sequence[Path] = (),
     encoding: str = "utf-8",
-) -> tuple[list[CryptoFinding], int, list[tuple[Path, list[CryptoFinding], int]]]:
+    copybook_cache: dict[Path, _CopybookCacheEntry] | None = None,
+) -> tuple[list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
     normalized_text, line_map = normalize_hlasm(raw_source, source_format=source_format)
 
     seen_copybooks: set[Path] = set()
@@ -210,14 +258,15 @@ def _scan_source_detailed(
         encoding=encoding,
         source_format=source_format,
         seen=seen_copybooks,
+        cache=copybook_cache,
     )
-    listener, parse_errors = _run_listener(
+    listener, parse_diags = _run_listener(
         normalized_text,
         line_map,
         file_path=file_path,
         initial_symbols=copy_symbols,
     )
-    return list(listener.findings), parse_errors, copy_results
+    return list(listener.findings), parse_diags, copy_results
 
 
 def scan_hlasm_source(
@@ -243,19 +292,30 @@ def scan_hlasm_source(
     return all_findings
 
 
-def _scan_file_worker(
-    args: tuple[Path, str, SourceFormat, tuple[Path, ...]],
-) -> tuple[Path, list[CryptoFinding], int, list[tuple[Path, list[CryptoFinding], int]]]:
-    path, encoding, source_format, copybook_paths = args
+def _scan_file_with_cache(
+    path: Path,
+    encoding: str,
+    source_format: SourceFormat,
+    copybook_paths: tuple[Path, ...],
+    copybook_cache: dict[Path, _CopybookCacheEntry] | None = None,
+) -> tuple[Path, list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
     raw_source = path.read_text(encoding=encoding, errors="replace")
-    own_findings, parse_errors, copy_results = _scan_source_detailed(
+    own_findings, parse_diags, copy_results = _scan_source_detailed(
         raw_source,
         file_path=str(path),
         source_format=source_format,
         copybook_paths=copybook_paths,
         encoding=encoding,
+        copybook_cache=copybook_cache,
     )
-    return path.resolve(), own_findings, parse_errors, copy_results
+    return path.resolve(), own_findings, parse_diags, copy_results
+
+
+def _scan_file_worker(
+    args: tuple[Path, str, SourceFormat, tuple[Path, ...]],
+) -> tuple[Path, list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
+    path, encoding, source_format, copybook_paths = args
+    return _scan_file_with_cache(path, encoding, source_format, copybook_paths)
 
 
 def scan_hlasm_file(
@@ -266,8 +326,8 @@ def scan_hlasm_file(
     copybook_paths: Sequence[Path] = (),
 ) -> list[CryptoFinding]:
     """Read and scan a single HLASM source file."""
-    _, own_findings, _, copy_results = _scan_file_worker(
-        (path, encoding, source_format, tuple(copybook_paths))
+    _, own_findings, _, copy_results = _scan_file_with_cache(
+        path, encoding, source_format, tuple(copybook_paths)
     )
     all_findings: list[CryptoFinding] = []
     for _, cb_findings, _ in copy_results:
@@ -299,35 +359,42 @@ def scan_paths(  # noqa: PLR0913
         )
     )
     cp_tuple = tuple(copybook_paths)
-    tasks = [(path, encoding, source_format, cp_tuple) for path in files]
 
-    if jobs > 1 and len(tasks) > 1:
+    if jobs > 1 and len(files) > 1:
+        tasks = [(path, encoding, source_format, cp_tuple) for path in files]
         with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
             raw_results = list(pool.map(_scan_file_worker, tasks))
     else:
-        raw_results = [_scan_file_worker(task) for task in tasks]
+        copybook_cache: dict[Path, _CopybookCacheEntry] = {}
+        raw_results = [
+            _scan_file_with_cache(
+                path, encoding, source_format, cp_tuple, copybook_cache
+            )
+            for path in files
+        ]
 
     all_findings: list[CryptoFinding] = []
-    total_errors = 0
+    all_diags: list[ParseDiagnostic] = []
     emitted_paths: set[Path] = set()
 
-    for canonical_path, own_findings, own_errors, copy_results in raw_results:
-        for cb_path, cb_findings, cb_errors in copy_results:
+    for canonical_path, own_findings, own_diags, copy_results in raw_results:
+        for cb_path, cb_findings, cb_diags in copy_results:
             if cb_path not in emitted_paths:
                 emitted_paths.add(cb_path)
                 all_findings.extend(cb_findings)
-                total_errors += cb_errors
+                all_diags.extend(cb_diags)
         if canonical_path not in emitted_paths:
             emitted_paths.add(canonical_path)
             all_findings.extend(own_findings)
-            total_errors += own_errors
+            all_diags.extend(own_diags)
 
     unresolved = sum(1 for f in all_findings if f.unresolved)
     return ScanReport(
         findings=tuple(all_findings),
         files_scanned=len(files),
-        parse_errors=total_errors,
+        parse_errors=len(all_diags),
         unresolved_count=unresolved,
+        diagnostics=tuple(all_diags),
     )
 
 
