@@ -188,6 +188,95 @@ def test_racf_datalib_admin_and_pkiserv_services() -> None:
     assert validate_cyclonedx_cbom(cbom) == []
 
 
+def test_phase2_extended_cpacf_instructions_and_pqc_metadata() -> None:
+    source = "\n".join(
+        [
+            "         LHI   R0,X'1A'",
+            "         KMF   R2,R4",
+            "         LHI   R0,X'94'",
+            "         KMO   R2,R4",
+            "         LHI   R0,X'03'",
+            "         PRNO  R2,R4",
+            "         LHI   R0,X'83'",
+            "         PRNO  R2,R4",
+            "         LHI   R0,X'72'",
+            "         PRNO  R2,R4",
+            "         LHI   R0,X'09'",
+            "         KDSA  R0,R2",
+            "         LHI   R0,X'28'",
+            "         KDSA  R0,R2",
+            "         LHI   R0,X'24'",
+            "         KLMD  R0,R2",
+            "         LHI   R0,X'71'",
+            "         KMAC  R0,R2",
+            "         LHI   R0,X'50'",
+            "         PCC",
+            "         LHI   R0,X'14'",
+            "         PCKMO",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    by_name = {f.name: f for f in findings}
+
+    assert "AES-128-CFB" in by_name
+    assert ("cbom:hlasm:key-protection", "protected") in by_name[
+        "AES-128-CFB"
+    ].properties
+    assert by_name["AES-256-OFB"].crypto_functions == ("decrypt",)
+    assert by_name["SHA-512-DRNG"].primitive is CryptoPrimitive.DRBG
+    assert by_name["CPACF-TRNG"].primitive is CryptoPrimitive.DRBG
+    assert by_name["ECDSA-P256"].curve == "secp256r1"
+    assert by_name["ECDSA-P256"].nist_quantum_security_level == 0
+    assert by_name["Ed25519"].curve == "edwards25519"
+    assert by_name["Ed25519"].oid == "1.3.101.112"
+    assert by_name["SHAKE-128"].primitive is CryptoPrimitive.XOF
+    assert by_name["HMAC-SHA-256"].oid == "1.2.840.113549.2.9"
+    assert by_name["X25519"].primitive is CryptoPrimitive.KEY_AGREE
+    assert by_name["PCKMO-AES-256-KeyWrap"].nist_quantum_security_level == 5
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+
+
+def test_phase2_icsf_64bit_pkcs11_and_system_ssl_enrichment() -> None:
+    source = "\n".join(
+        [
+            "         CALL  CSNESAE,(PARMS)",
+            "         CALL  CSNFDSG,(PARMS)",
+            "         CALL  CSFPSKE,(PARMS)",
+            "         CALL  CSFPPKS6,(PARMS)",
+            "         CALL  GSK_ATTRIBUTE_SET_ENUM,(HDL,GSK_PROTOCOL_TLSV1_3)",
+            "         CALL  GSK_OPEN_KEYRING,(RING)",
+            "         CALL  GSK_SIGN_DATA,(PARMS)",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    by_name = {f.name: f for f in findings}
+
+    assert "ICSF-Symmetric-Alg-Encipher" in by_name
+    assert ("cbom:hlasm:addressing-mode", "64-bit") in by_name[
+        "ICSF-Symmetric-Alg-Encipher"
+    ].properties
+    assert "ICSF-Digital-Sig-Gen" in by_name
+    assert "ICSF-PKCS11-Secret-Key-Encrypt" in by_name
+    assert ("cbom:hlasm:icsf-api", "pkcs11") in by_name[
+        "ICSF-PKCS11-Private-Key-Sign"
+    ].properties
+    assert (
+        by_name["System-SSL TLS 1.3 (GSK_PROTOCOL_TLSV1_3)"].protocol_version == "1.3"
+    )
+    assert (
+        by_name["System-SSL PKI (GSK_OPEN_KEYRING)"].asset_type is AssetType.CERTIFICATE
+    )
+    assert (
+        by_name["System-SSL Signature (GSK_SIGN_DATA)"].primitive
+        is CryptoPrimitive.SIGNATURE
+    )
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+
+
 def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
     f1 = CryptoFinding(
         asset_type=AssetType.ALGORITHM,
