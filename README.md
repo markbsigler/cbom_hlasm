@@ -99,6 +99,10 @@ expires = "2027-06-30"
 - `make check` — Run `lint`, `typecheck`, and `test`
 - `make clean` — Remove build, cache, and coverage artifacts
 
+## Author
+
+Created by [Mark B. Sigler](https://www.linkedin.com/in/markbsigler/).
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
