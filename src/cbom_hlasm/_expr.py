@@ -10,12 +10,26 @@ _TOKEN_RE: Final[re.Pattern[str]] = re.compile(
     r"\s*(?:"
     r"(?P<hex>[Xx]'[0-9A-Fa-f]+')"
     r"|(?P<bin>[Bb]'[01]+')"
+    r"|(?P<char>[Cc]'(?:''|[^'])+')"
     r"|(?P<num>\d+)"
     r"|(?P<sym>[A-Za-z@#$_.][A-Za-z0-9@#$_.]*)"
     r"|(?P<op>[+\-*|&()])"
     r"|(?P<bad>.)"
     r")"
 )
+_MAX_SELF_DEF_CHAR_BYTES: Final = 4
+
+
+def _parse_char_const(value: str) -> int | None:
+    raw_chars = value[2:-1].replace("''", "'")
+    if not (1 <= len(raw_chars) <= _MAX_SELF_DEF_CHAR_BYTES):
+        return None
+    try:
+        return int.from_bytes(raw_chars.encode("cp037"), "big")
+    except UnicodeEncodeError:
+        return None
+
+
 _VCON_RE: Final[re.Pattern[str]] = re.compile(
     r"^=?V\(([A-Z@#$_.][A-Z0-9@#$_.]*)\)$", re.IGNORECASE
 )
@@ -129,6 +143,8 @@ class _ExprParser:
             result = int(value[2:-1], 16)
         elif kind == "bin":
             result = int(value[2:-1], 2)
+        elif kind == "char":
+            result = _parse_char_const(value)
         elif kind == "sym":
             result = self._symbols.get(value.upper())
         return result
@@ -192,7 +208,8 @@ def compute_dc_bit_length(operands: Sequence[str]) -> int | None:
         if match is None:
             continue
         matched = True
-        dup = int(match.group("dup")) if match.group("dup") else 1
+        dup_str = match.group("dup_expr") or match.group("dup")
+        dup = int(dup_str) if dup_str else 1
         kind = match.group("kind").upper()
         explicit_len = match.group("len")
         val = match.group("val")

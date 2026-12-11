@@ -1725,6 +1725,14 @@ ICSF_RULE_KEYWORDS: Final[Mapping[str, CpacfSpec]] = MappingProxyType(
             classical_security_level=224,
             nist_quantum_security_level=0,
         ),
+        "ML-DSA": CpacfSpec(
+            "ML-DSA",
+            CryptoPrimitive.SIGNATURE,
+            None,
+            ("sign", "verify"),
+            classical_security_level=192,
+            nist_quantum_security_level=3,
+        ),
         "ML-DSA-44": CpacfSpec(
             "ML-DSA-44",
             CryptoPrimitive.SIGNATURE,
@@ -1754,6 +1762,14 @@ ICSF_RULE_KEYWORDS: Final[Mapping[str, CpacfSpec]] = MappingProxyType(
             oid="2.16.840.1.101.3.4.3.19",
             classical_security_level=256,
             nist_quantum_security_level=5,
+        ),
+        "ML-KEM": CpacfSpec(
+            "ML-KEM",
+            CryptoPrimitive.KEM,
+            None,
+            ("encapsulate", "decapsulate"),
+            classical_security_level=192,
+            nist_quantum_security_level=3,
         ),
         "ML-KEM-512": CpacfSpec(
             "ML-KEM-512",
@@ -2181,5 +2197,5 @@ NON_MATERIAL_LABEL_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
 )
 GSK_SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"\bGSK[A-Z0-9_]+\b")
 DC_VALUE_OPERAND_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(?P<dup>\d*)(?P<kind>[XC])(?:L(?P<len>\d+))?'(?P<val>[^']*)'$"
+    r"^(?:\((?P<dup_expr>\d+)\)|(?P<dup>\d*))(?P<kind>[XC])(?:L(?P<len>\d+))?'(?P<val>[^']*)'$"
 )

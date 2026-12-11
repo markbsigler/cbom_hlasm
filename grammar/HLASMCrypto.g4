@@ -25,16 +25,18 @@ operandList
     ;
 
 operand
-    : SYMBOL '=' operand?                         # KeywordOperand
-    | LPAREN operandList? RPAREN                  # NestedOperand
-    | NUMBER? SYMBOL LPAREN operandList? RPAREN   # SymbolIndexedOrMacroOperand
-    | expression LPAREN operandList? RPAREN       # ExprIndexedOperand
-    | NUMBER HEX_OR_BIN                           # DuplicatedHexOrBinOperand
-    | NUMBER? SYMBOL STRING                       # TypedConstantOperand
-    | NUMBER SYMBOL                               # StorageSpecOperand
-    | LITERAL                                     # LiteralOperand
-    | STRING                                      # StringOperand
-    | expression                                  # ExprOperand
+    : SYMBOL '=' operand?                              # KeywordOperand
+    | LPAREN expression RPAREN SYMBOL STRING           # DupExprTypedConstantOperand
+    | LPAREN operandList? RPAREN                       # NestedOperand
+    | NUMBER? SYMBOL LPAREN operandList? RPAREN STRING # LengthExprTypedConstantOperand
+    | NUMBER? SYMBOL LPAREN operandList? RPAREN        # SymbolIndexedOrMacroOperand
+    | expression LPAREN operandList? RPAREN            # ExprIndexedOperand
+    | NUMBER (HEX_OR_BIN | CHAR_CONST)                 # DuplicatedConstOperand
+    | NUMBER? SYMBOL STRING                            # TypedConstantOperand
+    | NUMBER SYMBOL                                    # StorageSpecOperand
+    | LITERAL                                          # LiteralOperand
+    | STRING                                           # StringOperand
+    | expression                                       # ExprOperand
     ;
 
 expression
@@ -42,7 +44,7 @@ expression
     ;
 
 atom
-    : ('+' | '-')? (SYMBOL | NUMBER | HEX_OR_BIN | '*' | LPAREN expression RPAREN)
+    : ('+' | '-' | '&')? (ATTR_REF | SYMBOL | NUMBER | HEX_OR_BIN | CHAR_CONST | '*' | LPAREN expression RPAREN)
     ;
 
 remark
@@ -55,6 +57,8 @@ LITERAL    : '=' '\'' (~['\r\n] | '\'\'')* '\''
            | '=' [A-Za-z0-9]+ '(' ~[)\r\n]* ')' ;
 HEX_OR_BIN : [Xx] '\'' [0-9A-Fa-f]+ '\''
            | [Bb] '\'' [01]+ '\'' ;
+CHAR_CONST : [Cc] '\'' (~['\r\n] | '\'\'')* '\'' ;
+ATTR_REF   : [LlTtSsIiKkNnOoDd] '\'' [A-Za-z@#$_][A-Za-z0-9@#$_]* ;
 STRING     : '\'' (~['\r\n] | '\'\'')* '\'' ;
 SYMBOL     : [A-Za-z@#$_.][A-Za-z0-9@#$_.]* ;
 NUMBER     : [0-9]+ ;

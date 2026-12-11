@@ -440,17 +440,28 @@ class HLASMCBOMListener(HLASMCryptoListener):
         )
         self._check_attls(stmt, expanded_tokens)
 
+    def _extract_indirect_reg_target(self, stmt: _ParsedStmt) -> str | None:
+        raw_reg: str | None = None
+        if stmt.op in _INDIRECT_CALL_OPS and len(stmt.operands) >= _MIN_BINARY_OPERANDS:
+            raw_reg = stmt.operands[1]
+        elif (
+            stmt.op == "CALL"
+            and stmt.operands
+            and stmt.operands[0].startswith("(")
+            and stmt.operands[0].endswith(")")
+        ):
+            raw_reg = stmt.operands[0][1:-1]
+        target_reg = normalize_reg(raw_reg) if raw_reg is not None else None
+        return self._reg_state.syms.get(target_reg) if target_reg else None
+
     def _extract_call_targets(
         self, stmt: _ParsedStmt, operand_tokens: tuple[str, ...]
     ) -> tuple[str, ...]:
         targets: list[str] = []
 
-        if stmt.op in _INDIRECT_CALL_OPS and len(stmt.operands) >= _MIN_BINARY_OPERANDS:
-            target_reg = normalize_reg(stmt.operands[1])
-            if target_reg and target_reg in self._reg_state.syms:
-                sym = self._reg_state.syms[target_reg]
-                targets.append(sym)
-                self._called_services.add(sym)
+        if (reg_sym := self._extract_indirect_reg_target(stmt)) is not None:
+            targets.append(reg_sym)
+            self._called_services.add(reg_sym)
 
         if stmt.op in _DIRECT_EP_OPS:
             for operand in stmt.operands:

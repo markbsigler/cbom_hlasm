@@ -1242,3 +1242,89 @@ def test_phase6_copybook_cache_and_structured_diagnostics(
     )
     assert "## Parse Diagnostics" in md
     assert "bad.asm" in md
+
+
+def test_phase7_grammar_hardening_attr_refs_char_consts_and_dc_variants(
+    tmp_path: Path,
+) -> None:
+    asm_file = tmp_path / "hardened.asm"
+    asm_file.write_text(
+        "\n".join(
+            [
+                "HARDMOD  RSECT",
+                "CH_A     EQU   C'A'",
+                # EBCDIC C'A' == 0xC1 (193); 193 - 175 == 18 (AES-128-CBC)
+                "AES_CODE EQU   CH_A-175",
+                "KEYLEN   EQU   L'AES_KEY",
+                "         LHI   R0,AES_CODE",
+                "         MVC   WORK+4(L'AES_KEY,R3),AES_KEY",
+                "         KMC   R2,R4",
+                "         LA    R2,RULEBLK",
+                "         ST    R2,MYPLIST+4",
+                "         LA    R1,MYPLIST",
+                "         CALL  CSNBSAE,(RC,RSN),VL,MF=(E,(1))",
+                "         LCLC  &ALG",
+                "RULEBLK  DC    AL4(L'AES_KEY),CL8'AES     ',CL8'CBC     '",
+                "AES_KEY  DC    (2)XL8'0102030405060708'",
+                "DYNSTR   DC    CL(KEYLEN)' '",
+                "MYPLIST  DS    4F",
+                "WORK     DS    CL64",
+                "         END   HARDMOD",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    report = scan_paths([asm_file])
+    assert report.parse_errors == 0
+    by_name = {f.name: f for f in report.findings}
+    assert "AES-128-CBC" in by_name
+    assert "AES-CBC (CSNBSAE)" in by_name
+    assert "AES_KEY" in by_name
+    assert by_name["AES_KEY"].material_size_bits == 128
+
+
+@pytest.mark.parametrize("ebcdic_cp", ["cp037", "cp500", "cp1140"])
+def test_phase7_enterprise_corpus_directives_and_ebcdic_encoding(
+    tmp_path: Path, ebcdic_cp: str
+) -> None:
+    corpus = "\n".join(
+        [
+            "ENTCRP   RSECT",
+            "ENTCRP   AMODE 64",
+            "ENTCRP   RMODE ANY",
+            "         PRINT NOGEN",
+            "         USING *,R12",
+            "         USING WORKAREA,R11",
+            "         CNOP  0,4",
+            "         LHI   R0,20",
+            "RETRY    KMC   R2,R4",
+            "         JO    RETRY",
+            "         LA    R1,PARMS",
+            "         L     R15,=V(CSNDDSG)",
+            "         CALL  (15),(RC,RSN),VL,MF=(E,(1))",
+            "         DROP  R11,R12",
+            "         LTORG",
+            "CONSTS   LOCTR",
+            "PARMS    DC    A(RC,RSN,SIGRULE)",
+            "SIGRULE  DC    CL8'ML-DSA  '",
+            "OFFTAB   DC    S(SIGRULE),Y(ENDLBL-ENTCRP)",
+            "         ORG   *-2",
+            "ENDLBL   DS    0H",
+            "WORKAREA DSECT",
+            "RC       DS    F",
+            "RSN      DS    F",
+            "         END   ENTCRP",
+        ]
+    )
+    ebcdic_file = tmp_path / f"entcrp_{ebcdic_cp}.hlasm"
+    ebcdic_file.write_bytes((corpus + "\n").encode(ebcdic_cp))
+
+    report = scan_paths([ebcdic_file], encoding=ebcdic_cp)
+    assert report.parse_errors == 0
+    by_name = {f.name: f for f in report.findings}
+    assert "AES-256-CBC" in by_name
+    assert by_name["AES-256-CBC"].csect == "ENTCRP"
+    assert "ML-DSA (CSNDDSG)" in by_name
+    cbom = build_cyclonedx_cbom(report.findings)
+    assert validate_cyclonedx_cbom(cbom) == []
