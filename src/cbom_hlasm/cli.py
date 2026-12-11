@@ -150,7 +150,7 @@ def _write_output(rendered: str, output_path: Path | None) -> None:
 def _validate_cbom_or_report(cbom: CycloneDXCBOMDict) -> int:
     try:
         errors = validate_cyclonedx_cbom(cbom)
-    except RuntimeError as exc:
+    except (ImportError, RuntimeError) as exc:
         print(f"cbom-hlasm: validation error: {exc}", file=sys.stderr)
         return 3
     if errors:

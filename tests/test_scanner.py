@@ -1,6 +1,7 @@
 """Tests for HLASM normalization, crypto scanning, CBOM serialization, and CLI."""
 
 import json
+import sys
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
@@ -747,3 +748,23 @@ def test_review_fix1_grammar_operands_and_no_silent_remark_swallow(
     bad_file = tmp_path / "bad.hlasm"
     bad_file.write_text("         CALL  (UNCLOSED\n", encoding="utf-8")
     assert scan_paths([bad_file]).parse_errors > 0
+
+
+def test_review_fix2_cli_validate_handles_missing_jsonschema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cbom_hlasm import validation  # noqa: PLC0415
+
+    src = tmp_path / "m.hlasm"
+    src.write_text("         LHI   R0,2\n         KIMD  R2,R4\n", encoding="utf-8")
+    validation._load_validator.cache_clear()
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    try:
+        exit_code = main([str(src), "--validate"])
+    finally:
+        validation._load_validator.cache_clear()
+
+    assert exit_code == 3
+    assert "jsonschema" in capsys.readouterr().err
