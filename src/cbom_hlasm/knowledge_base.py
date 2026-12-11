@@ -1726,7 +1726,17 @@ def classify_gsk_symbol(sym: str) -> GskProtocolSpec:
 
 
 KEY_MATERIAL_LABEL_RE: Final[re.Pattern[str]] = re.compile(
-    r"(KEY|AES|DES|IV|NONCE|SALT|SECRET|SEED|HMAC|CERT)", re.IGNORECASE
+    r"(?:^|[_\W])(?:IV|KEY|AES|DES|TDES|NONCE|SALT|SECRET|SEED|HMAC|CERT)"
+    r"|(?:AES|DES|TDES|HMAC|SECRET|NONCE|SALT|SEED)KEY"
+    r"|(?:KEY|IV|NONCE|SALT|SEED)(?:$|[_\d])",
+    re.IGNORECASE,
+)
+NON_MATERIAL_LABEL_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:_?MSG|_?ERR|_?TXT|_?TEXT|_?LBL|_?LABEL|_?NAME|_?LEN|_?CNT|_?COUNT"
+    r"|_?PTR|_?ADDR|_?HDR|_?HEADER|_?RC|_?RSN|_?FLAG|_?IND)$",
+    re.IGNORECASE,
 )
 GSK_SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"\bGSK[A-Z0-9_]+\b")
-DC_VALUE_OPERAND_RE: Final[re.Pattern[str]] = re.compile(r"^(?:\d*[XC]L?\d*')")
+DC_VALUE_OPERAND_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?P<dup>\d*)(?P<kind>[XC])(?:L(?P<len>\d+))?'(?P<val>[^']*)'$"
+)

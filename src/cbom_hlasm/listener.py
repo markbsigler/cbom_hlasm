@@ -1,10 +1,17 @@
 """ANTLR4 parse-tree listener extracting cryptographic findings from HLASM."""
 
 import re
-from collections import deque
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Final
 
+from ._expr import (
+    compute_dc_bit_length,
+    eval_hlasm_expr,
+    extract_dc_rule_tokens,
+    extract_literal_int,
+    extract_vcon_target,
+)
 from .generated.HLASMCryptoListener import HLASMCryptoListener
 from .generated.HLASMCryptoParser import HLASMCryptoParser
 from .knowledge_base import (
@@ -12,14 +19,18 @@ from .knowledge_base import (
     CPACF_FUNCTION_CODES,
     DC_VALUE_OPERAND_RE,
     GSK_SYMBOL_RE,
+    ICSF_RULE_KEYWORDS,
+    ICSF_RULE_MODES,
     ICSF_SERVICES,
     KEY_MATERIAL_LABEL_RE,
+    NON_MATERIAL_LABEL_SUFFIX_RE,
     RACF_SERVICES,
     CpacfSpec,
     classify_gsk_symbol,
 )
 from .models import (
     AssetType,
+    CipherMode,
     CryptoFinding,
     CryptoPrimitive,
     ExecutionEnvironment,
@@ -27,23 +38,59 @@ from .models import (
     MaterialType,
 )
 
-_R0_NAMES: Final = frozenset({"0", "R0"})
-_R0_LOAD_OPS: Final = frozenset({"LA", "LAY", "LHI", "LGHI", "LLILL", "LFI", "LGFI"})
-_R0_ZERO_OPS: Final = frozenset({"XR", "SR", "SLR", "XGR", "SGR"})
-_R0_CLOBBER_OPS: Final = frozenset(
-    {"BAL", "BALR", "BAS", "BASR", "BRAS", "BRASL", "SVC"}
+_REG_IMM_LOAD_OPS: Final = frozenset(
+    {"LA", "LAY", "LHI", "LGHI", "LLILL", "LFI", "LGFI", "IILF"}
 )
+_REG_MEM_LOAD_OPS: Final = frozenset({"L", "LG", "LH", "LGH", "LLGF", "LY"})
+_REG_COPY_OPS: Final = frozenset({"LR", "LGR", "LLGFR", "LTR", "LTGR"})
+_REG_ZERO_OPS: Final = frozenset({"XR", "SR", "SLR", "XGR", "SGR"})
+_REG_OR_IMM_OPS: Final = frozenset({"OILL", "OILF", "OILH"})
+_INDIRECT_CALL_OPS: Final = frozenset({"BASR", "BALR", "BASSM"})
+_DIRECT_EP_OPS: Final = frozenset(
+    {"LINK", "LINKX", "ATTACH", "ATTACHX", "XCTL", "XCTLX"}
+)
+_VOLATILE_CALL_OPS: Final = frozenset(
+    {"CALL", "BAL", "BALR", "BAS", "BASR", "BASSM", "BRAS", "BRASL", "SVC", "LINK"}
+)
+_UNCOND_BRANCH_OPS: Final = frozenset({"B", "BR", "J", "JLU", "BCR"})
+_SECTION_DIRECTIVES: Final = frozenset({"CSECT", "RSECT", "START"})
 _SYSTEM_SSL_OPS: Final = frozenset(
-    {"CALL", "LINK", "LOAD", "ATTACH", "DC", "L", "BASR", "BRASL"}
+    {"CALL", "LINK", "LOAD", "ATTACH", "DC", "L", "BASR", "BALR", "BRASL"}
 )
-_NON_EXEC_DIRECTIVES: Final = frozenset(
-    {"DC", "DS", "EQU", "CSECT", "DSECT", "USING", "DROP"}
-)
+_VOLATILE_REGS: Final = frozenset({"R0", "R1", "R14", "R15"})
 _MIN_BINARY_OPERANDS: Final = 2
 _CPACF_FUNC_CODE_MASK: Final = 0x7F
 _CPACF_DECRYPT_MODIFIER_BIT: Final = 0x80
 _CPACF_BYTE_MASK: Final = 0xFF
+_HEX_KEY_MIN_BITS: Final = 64
+_MAX_EQU_PASSES: Final = 4
 _IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\b[A-Z@#$_.][A-Z0-9@#$_.]*\b")
+_REG_RE: Final[re.Pattern[str]] = re.compile(r"^R?([0-9]|1[0-5])$")
+_EP_KW_RE: Final[re.Pattern[str]] = re.compile(r"^EP=([A-Z@#$_.][A-Z0-9@#$_.]*)$")
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedStmt:
+    label: str
+    op: str
+    operands: tuple[str, ...]
+    orig_lines: tuple[int, ...]
+    snippet: str
+
+
+@dataclass(slots=True)
+class SymbolContext:
+    """Reusable symbol tables populated from COPY members or prior passes."""
+
+    equ_symbols: dict[str, int] = field(default_factory=dict)
+    dc_rule_tokens: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    dc_ints: dict[str, int] = field(default_factory=dict)
+    vcon_map: dict[str, str] = field(default_factory=dict)
+
+
+def _normalize_reg(token: str) -> str | None:
+    match = _REG_RE.match(token.strip().upper())
+    return f"R{match.group(1)}" if match else None
 
 
 def _resolve_cpacf_functions(spec: CpacfSpec, *, is_decrypt: bool) -> tuple[str, ...]:
@@ -57,7 +104,7 @@ def _resolve_cpacf_functions(spec: CpacfSpec, *, is_decrypt: bool) -> tuple[str,
 def _classify_material_type(label: str) -> MaterialType:
     if "NONCE" in label:
         return MaterialType.NONCE
-    if "IV" in label:
+    if re.search(r"(?:^|_)IV(?:$|_|\d)", label):
         return MaterialType.INITIALIZATION_VECTOR
     if "SALT" in label:
         return MaterialType.SALT
@@ -67,58 +114,45 @@ def _classify_material_type(label: str) -> MaterialType:
 
 
 class HLASMCBOMListener(HLASMCryptoListener):
-    """Walks parsed HLASM statements and collects cryptographic asset findings."""
+    """Two-pass parse-tree listener extracting cryptographic findings from HLASM."""
 
-    def __init__(self, file_path: str, line_map: Mapping[int, LogicalLine]) -> None:
+    def __init__(
+        self,
+        file_path: str,
+        line_map: Mapping[int, LogicalLine],
+        *,
+        initial_symbols: SymbolContext | None = None,
+    ) -> None:
         self.file_path = file_path
         self.line_map = line_map
         self.findings: list[CryptoFinding] = []
-        self.recent_ops: deque[tuple[str, tuple[str, ...]]] = deque(maxlen=10)
-        self.equ_symbols: dict[str, int] = {}
+        self.equ_symbols: dict[str, int] = (
+            dict(initial_symbols.equ_symbols) if initial_symbols else {}
+        )
+        self.dc_rule_tokens: dict[str, tuple[str, ...]] = (
+            dict(initial_symbols.dc_rule_tokens) if initial_symbols else {}
+        )
+        self.dc_ints: dict[str, int] = (
+            dict(initial_symbols.dc_ints) if initial_symbols else {}
+        )
+        self.vcon_map: dict[str, str] = (
+            dict(initial_symbols.vcon_map) if initial_symbols else {}
+        )
+        self._statements: list[_ParsedStmt] = []
+        self._vcon_defs: dict[str, tuple[str, _ParsedStmt, str | None]] = {}
+        self._called_services: set[str] = set()
+        self._current_csect: str | None = None
+        self._reg_ints: dict[str, int] = {}
+        self._reg_syms: dict[str, str] = {}
 
-    def _parse_immediate(self, token: str) -> int | None:
-        normalized = token.strip().upper()
-        if normalized in self.equ_symbols:
-            return self.equ_symbols[normalized]
-        try:
-            if normalized.isdigit():
-                return int(normalized)
-            if normalized.startswith("X'") and normalized.endswith("'"):
-                return int(normalized[2:-1], 16)
-            if normalized.startswith("B'") and normalized.endswith("'"):
-                return int(normalized[2:-1], 2)
-        except ValueError:
-            return None
-        return None
-
-    def _resolve_r0_raw_byte(self) -> int | None:
-        for op, operands in reversed(self.recent_ops):
-            if not operands:
-                continue
-            target = operands[0]
-
-            if (
-                op in _R0_LOAD_OPS
-                and target in _R0_NAMES
-                and len(operands) >= _MIN_BINARY_OPERANDS
-            ):
-                imm_part = operands[1].split("(")[0]
-                val = self._parse_immediate(imm_part)
-                if val is not None:
-                    return val & _CPACF_BYTE_MASK
-
-            if (
-                op in _R0_ZERO_OPS
-                and len(operands) == _MIN_BINARY_OPERANDS
-                and target in _R0_NAMES
-                and operands[1] in _R0_NAMES
-            ):
-                return 0
-
-            if target in _R0_NAMES or op in _R0_CLOBBER_OPS:
-                break
-
-        return None
+    def export_symbols(self) -> SymbolContext:
+        """Return symbol tables collected during parsing (for COPY propagation)."""
+        return SymbolContext(
+            equ_symbols=dict(self.equ_symbols),
+            dc_rule_tokens=dict(self.dc_rule_tokens),
+            dc_ints=dict(self.dc_ints),
+            vcon_map=dict(self.vcon_map),
+        )
 
     def _resolve_source_location(
         self, ctx: HLASMCryptoParser.StatementContext
@@ -133,11 +167,218 @@ class HLASMCBOMListener(HLASMCryptoListener):
             snippet = str(ctx.getText()).strip()
         return orig_lines, snippet
 
-    def _check_cpacf(self, op: str, orig_lines: tuple[int, ...], snippet: str) -> None:
+    def enterStatement(self, ctx: HLASMCryptoParser.StatementContext) -> None:
+        if not ctx.operation():
+            return
+        orig_lines, snippet = self._resolve_source_location(ctx)
+        label = str(ctx.label().getText()).upper() if ctx.label() else ""
+        op = str(ctx.operation().getText()).upper()
+        operands = (
+            tuple(str(o.getText()).upper() for o in ctx.operandList().operand())
+            if ctx.operandList()
+            else ()
+        )
+        self._statements.append(_ParsedStmt(label, op, operands, orig_lines, snippet))
+
+    def exitProgram(self, _ctx: HLASMCryptoParser.ProgramContext) -> None:
+        self._collect_symbol_tables()
+        self._analyze_statements()
+        self._emit_uncalled_vcons()
+
+    def _resolve_equ_symbols(self) -> None:
+        pending = [
+            (stmt.label, stmt.operands[0])
+            for stmt in self._statements
+            if stmt.op == "EQU" and stmt.label and stmt.operands
+        ]
+        for _ in range(_MAX_EQU_PASSES):
+            if not pending:
+                break
+            remaining: list[tuple[str, str]] = []
+            progressed = False
+            for label, expr in pending:
+                val = eval_hlasm_expr(expr, self.equ_symbols)
+                if val is not None:
+                    self.equ_symbols[label] = val
+                    progressed = True
+                else:
+                    remaining.append((label, expr))
+            pending = remaining
+            if not progressed:
+                break
+
+    def _collect_symbol_tables(self) -> None:
+        self._resolve_equ_symbols()
+        csect: str | None = None
+        for stmt in self._statements:
+            if stmt.op in _SECTION_DIRECTIVES and stmt.label:
+                csect = stmt.label
+                continue
+            if stmt.op != "DC" or not stmt.label or not stmt.operands:
+                continue
+
+            rule_tokens = extract_dc_rule_tokens(stmt.operands)
+            if rule_tokens:
+                self.dc_rule_tokens[stmt.label] = rule_tokens
+
+            int_val = extract_literal_int(stmt.operands[0], self.equ_symbols)
+            if int_val is not None:
+                self.dc_ints[stmt.label] = int_val
+
+            for operand in stmt.operands:
+                target = extract_vcon_target(operand)
+                if target is not None:
+                    self.vcon_map[stmt.label] = target
+                    self._vcon_defs[stmt.label] = (target, stmt, csect)
+
+    def _analyze_statements(self) -> None:
+        for stmt in self._statements:
+            if stmt.op in _SECTION_DIRECTIVES:
+                if stmt.label:
+                    self._current_csect = stmt.label
+                self._reg_ints.clear()
+                self._reg_syms.clear()
+                continue
+
+            if stmt.op == "EQU":
+                continue
+
+            joined_operands = ",".join(stmt.operands)
+            operand_tokens = tuple(
+                dict.fromkeys(_IDENTIFIER_RE.findall(joined_operands))
+            )
+
+            self._check_cpacf(stmt)
+
+            if stmt.op == "DC":
+                self._check_hardcoded_material(stmt)
+                self._check_system_ssl(stmt, joined_operands)
+                continue
+
+            if stmt.op == "DS":
+                continue
+
+            # Resolve EP=TARGET on LOAD/LINK/ATTACH/XCTL and indirect BASR/BALR calls.
+            resolved_targets = self._extract_call_targets(stmt, operand_tokens)
+            self._check_icsf(stmt, resolved_targets, operand_tokens)
+            self._check_racf(stmt, resolved_targets)
+            self._check_system_ssl(stmt, joined_operands, extra_syms=resolved_targets)
+
+            self._update_register_state(stmt)
+
+    def _extract_call_targets(
+        self, stmt: _ParsedStmt, operand_tokens: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        targets: list[str] = []
+
+        if stmt.op in _INDIRECT_CALL_OPS and len(stmt.operands) >= _MIN_BINARY_OPERANDS:
+            target_reg = _normalize_reg(stmt.operands[1])
+            if target_reg and target_reg in self._reg_syms:
+                sym = self._reg_syms[target_reg]
+                targets.append(sym)
+                self._called_services.add(sym)
+
+        if stmt.op in _DIRECT_EP_OPS or stmt.op == "LOAD":
+            for operand in stmt.operands:
+                ep_match = _EP_KW_RE.match(operand)
+                if ep_match:
+                    sym = ep_match.group(1)
+                    targets.append(sym)
+                    self._called_services.add(sym)
+
+        for token in operand_tokens:
+            if token not in targets:
+                targets.append(token)
+                if token in ICSF_SERVICES or token in RACF_SERVICES:
+                    self._called_services.add(token)
+
+        return tuple(targets)
+
+    def _set_reg_int(self, reg: str, value: int | None) -> None:
+        self._reg_syms.pop(reg, None)
+        if value is None:
+            self._reg_ints.pop(reg, None)
+        else:
+            self._reg_ints[reg] = value
+
+    def _set_reg_sym(self, reg: str, sym: str) -> None:
+        self._reg_ints.pop(reg, None)
+        self._reg_syms[reg] = sym
+
+    def _update_reg_mem_load(self, dst: str, src_op: str) -> None:
+        vcon_target = extract_vcon_target(src_op)
+        if vcon_target is not None:
+            self._set_reg_sym(dst, vcon_target)
+            return
+        base_sym = src_op.split("(", maxsplit=1)[0]
+        if base_sym in self.vcon_map:
+            self._set_reg_sym(dst, self.vcon_map[base_sym])
+            return
+        lit_int = extract_literal_int(src_op, self.equ_symbols)
+        if lit_int is not None:
+            self._set_reg_int(dst, lit_int)
+            return
+        self._set_reg_int(dst, self.dc_ints.get(base_sym))
+
+    def _update_reg_alu_op(self, op: str, dst: str, operands: tuple[str, ...]) -> None:
+        has_src = len(operands) >= _MIN_BINARY_OPERANDS
+        if op in _REG_IMM_LOAD_OPS and has_src:
+            imm_part = operands[1].split("(")[0]
+            self._set_reg_int(dst, eval_hlasm_expr(imm_part, self.equ_symbols))
+        elif op in _REG_ZERO_OPS and len(operands) == _MIN_BINARY_OPERANDS:
+            val = 0 if _normalize_reg(operands[1]) == dst else None
+            self._set_reg_int(dst, val)
+        elif op in _REG_COPY_OPS and has_src:
+            src = _normalize_reg(operands[1])
+            if src is not None and src in self._reg_syms:
+                self._set_reg_sym(dst, self._reg_syms[src])
+            else:
+                self._set_reg_int(dst, self._reg_ints.get(src) if src else None)
+        elif op in _REG_OR_IMM_OPS and has_src:
+            imm = eval_hlasm_expr(operands[1], self.equ_symbols)
+            cur = self._reg_ints.get(dst)
+            self._set_reg_int(
+                dst, (cur | imm) if (cur is not None and imm is not None) else None
+            )
+        elif op in _REG_MEM_LOAD_OPS and has_src:
+            self._update_reg_mem_load(dst, operands[1])
+        elif op not in CPACF_DEFAULTS:
+            self._set_reg_int(dst, None)
+
+    def _update_register_state(self, stmt: _ParsedStmt) -> None:
+        op = stmt.op
+        operands = stmt.operands
+
+        if op in _UNCOND_BRANCH_OPS or (
+            op == "BC" and operands and operands[0] in {"15", "X'F'"}
+        ):
+            self._reg_ints.clear()
+            self._reg_syms.clear()
+            return
+
+        if op == "LOAD":
+            for operand in operands:
+                ep_match = _EP_KW_RE.match(operand)
+                if ep_match:
+                    self._set_reg_sym("R0", ep_match.group(1))
+            return
+
+        if op in _VOLATILE_CALL_OPS:
+            for reg in _VOLATILE_REGS:
+                self._reg_ints.pop(reg, None)
+                self._reg_syms.pop(reg, None)
+            return
+
+        if operands and (dst := _normalize_reg(operands[0])) is not None:
+            self._update_reg_alu_op(op, dst, operands)
+
+    def _check_cpacf(self, stmt: _ParsedStmt) -> None:
+        op = stmt.op
         if op not in CPACF_DEFAULTS:
             return
 
-        raw_byte = self._resolve_r0_raw_byte()
+        r0_val = self._reg_ints.get("R0")
+        raw_byte = (r0_val & _CPACF_BYTE_MASK) if r0_val is not None else None
         code_table = CPACF_FUNCTION_CODES.get(op, {})
 
         if raw_byte is not None and (raw_byte & _CPACF_FUNC_CODE_MASK) == 0:
@@ -148,11 +389,12 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     primitive=CryptoPrimitive.OTHER,
                     execution_environment=ExecutionEnvironment.HARDWARE,
                     crypto_functions=("other",),
+                    csect=self._current_csect,
                     properties=(("cbom:hlasm:cpacf-opcode", op),),
                     file_path=self.file_path,
-                    line_numbers=orig_lines,
+                    line_numbers=stmt.orig_lines,
                     symbols=(op, "R0=0"),
-                    context_snippet=snippet,
+                    context_snippet=stmt.snippet,
                 )
             )
             return
@@ -189,53 +431,115 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 nist_quantum_security_level=spec.nist_quantum_security_level,
                 oid=spec.oid,
                 crypto_functions=functions,
+                csect=self._current_csect,
                 unresolved=unresolved,
                 properties=props,
                 file_path=self.file_path,
-                line_numbers=orig_lines,
+                line_numbers=stmt.orig_lines,
                 symbols=symbols,
-                context_snippet=snippet,
+                context_snippet=stmt.snippet,
             )
         )
 
+    def _resolve_icsf_rules(
+        self, stmt: _ParsedStmt, operand_tokens: Sequence[str]
+    ) -> tuple[tuple[str, ...], CpacfSpec | None, CipherMode | None]:
+        rule_tokens: list[str] = list(extract_dc_rule_tokens(stmt.operands))
+        for tok in operand_tokens:
+            if tok in self.dc_rule_tokens:
+                for rule_tok in self.dc_rule_tokens[tok]:
+                    if rule_tok not in rule_tokens:
+                        rule_tokens.append(rule_tok)
+
+        alg_spec: CpacfSpec | None = None
+        mode: CipherMode | None = None
+        for rtok in rule_tokens:
+            if alg_spec is None and rtok in ICSF_RULE_KEYWORDS:
+                alg_spec = ICSF_RULE_KEYWORDS[rtok]
+            if mode is None and rtok in ICSF_RULE_MODES:
+                mode = ICSF_RULE_MODES[rtok]
+        return tuple(rule_tokens), alg_spec, mode
+
     def _check_icsf(
         self,
-        op: str,
-        tokens: Sequence[str],
-        orig_lines: tuple[int, ...],
-        snippet: str,
+        stmt: _ParsedStmt,
+        targets: Sequence[str],
+        operand_tokens: Sequence[str],
     ) -> None:
-        for token in tokens:
+        # Skip plain L R15,=V(CSNB...) loads — those resolve at the BASR/BALR call site.
+        if stmt.op in _REG_MEM_LOAD_OPS:
+            return
+        for token in targets:
             spec = ICSF_SERVICES.get(token)
             if spec is None:
                 continue
+            rule_tokens, alg_spec, rule_mode = self._resolve_icsf_rules(
+                stmt, operand_tokens
+            )
+            name = spec.name
+            primitive = spec.primitive
+            mode = rule_mode
+            parameter_set_id: str | None = None
+            oid: str | None = None
+            classical_level: int | None = None
+            quantum_level: int | None = None
+            unresolved = False
+
+            if alg_spec is not None:
+                mode_suffix = f"-{rule_mode.upper()}" if rule_mode is not None else ""
+                name = f"{alg_spec.variant}{mode_suffix} ({token})"
+                primitive = (
+                    CryptoPrimitive.AE
+                    if rule_mode is CipherMode.GCM
+                    else alg_spec.primitive
+                )
+                parameter_set_id = alg_spec.parameter_set_id
+                oid = alg_spec.oid
+                classical_level = alg_spec.classical_security_level
+                quantum_level = alg_spec.nist_quantum_security_level
+            elif spec.primitive in {
+                CryptoPrimitive.BLOCK_CIPHER,
+                CryptoPrimitive.HASH,
+                CryptoPrimitive.MAC,
+                CryptoPrimitive.SIGNATURE,
+                CryptoPrimitive.PKE,
+            }:
+                unresolved = True
+
+            props: list[tuple[str, str]] = [
+                ("cbom:hlasm:icsf-service", token),
+                ("cbom:hlasm:icsf-api", spec.api_family),
+                ("cbom:hlasm:addressing-mode", spec.addressing_mode),
+            ]
+            if rule_tokens:
+                props.append(("cbom:hlasm:rule-array", ",".join(rule_tokens)))
+
             self.findings.append(
                 CryptoFinding(
                     asset_type=AssetType.ALGORITHM,
-                    name=spec.name,
-                    primitive=spec.primitive,
+                    name=name,
+                    primitive=primitive,
+                    parameter_set_id=parameter_set_id,
+                    mode=mode,
                     execution_environment=spec.execution_environment,
+                    classical_security_level=classical_level,
+                    nist_quantum_security_level=quantum_level,
+                    oid=oid,
                     crypto_functions=spec.functions,
-                    properties=(
-                        ("cbom:hlasm:icsf-service", token),
-                        ("cbom:hlasm:icsf-api", spec.api_family),
-                        ("cbom:hlasm:addressing-mode", spec.addressing_mode),
-                    ),
+                    csect=self._current_csect,
+                    unresolved=unresolved,
+                    properties=tuple(props),
                     file_path=self.file_path,
-                    line_numbers=orig_lines,
-                    symbols=(op, token),
-                    context_snippet=snippet,
+                    line_numbers=stmt.orig_lines,
+                    symbols=(stmt.op, token),
+                    context_snippet=stmt.snippet,
                 )
             )
 
-    def _check_racf(
-        self,
-        op: str,
-        tokens: Sequence[str],
-        orig_lines: tuple[int, ...],
-        snippet: str,
-    ) -> None:
-        for token in tokens:
+    def _check_racf(self, stmt: _ParsedStmt, targets: Sequence[str]) -> None:
+        if stmt.op in _REG_MEM_LOAD_OPS:
+            return
+        for token in targets:
             spec = RACF_SERVICES.get(token)
             if spec is None:
                 continue
@@ -244,27 +548,32 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
                     name=spec.name,
                     material_type=spec.material_type,
+                    csect=self._current_csect,
                     properties=(
                         ("cbom:hlasm:racf-service", token),
                         ("cbom:hlasm:material-kind", spec.service_kind),
                     ),
                     file_path=self.file_path,
-                    line_numbers=orig_lines,
-                    symbols=(op, token),
-                    context_snippet=snippet,
+                    line_numbers=stmt.orig_lines,
+                    symbols=(stmt.op, token),
+                    context_snippet=stmt.snippet,
                 )
             )
 
     def _check_system_ssl(
         self,
-        op: str,
+        stmt: _ParsedStmt,
         joined_operands: str,
-        orig_lines: tuple[int, ...],
-        snippet: str,
+        *,
+        extra_syms: Sequence[str] = (),
     ) -> None:
-        if op not in _SYSTEM_SSL_OPS or "GSK" not in joined_operands:
+        if stmt.op not in _SYSTEM_SSL_OPS:
             return
-        for sym in dict.fromkeys(GSK_SYMBOL_RE.findall(joined_operands)):
+        candidates = list(GSK_SYMBOL_RE.findall(joined_operands))
+        for extra in extra_syms:
+            if GSK_SYMBOL_RE.fullmatch(extra):
+                candidates.append(extra)
+        for sym in dict.fromkeys(candidates):
             gsk_spec = classify_gsk_symbol(sym)
             self.findings.append(
                 CryptoFinding(
@@ -273,74 +582,60 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     primitive=gsk_spec.primitive,
                     crypto_functions=gsk_spec.functions,
                     protocol_version=gsk_spec.protocol_version,
+                    csect=self._current_csect,
                     properties=(
                         ("cbom:hlasm:gsk-symbol", sym),
                         ("cbom:hlasm:gsk-category", gsk_spec.category),
                     ),
                     file_path=self.file_path,
-                    line_numbers=orig_lines,
-                    symbols=(op, sym),
-                    context_snippet=snippet,
+                    line_numbers=stmt.orig_lines,
+                    symbols=(stmt.op, sym),
+                    context_snippet=stmt.snippet,
                 )
             )
 
-    def _check_hardcoded_material(
-        self,
-        label: str,
-        op: str,
-        operands: tuple[str, ...],
-        orig_lines: tuple[int, ...],
-        snippet: str,
-    ) -> None:
-        if op != "DC" or not label or not KEY_MATERIAL_LABEL_RE.search(label):
+    def _check_hardcoded_material(self, stmt: _ParsedStmt) -> None:
+        label = stmt.label
+        if not label or not KEY_MATERIAL_LABEL_RE.search(label):
             return
-        if not any(DC_VALUE_OPERAND_RE.match(operand) for operand in operands):
+        if not any(DC_VALUE_OPERAND_RE.match(opnd) for opnd in stmt.operands):
+            return
+        bit_size = compute_dc_bit_length(stmt.operands)
+        has_hex_key = any(
+            (m := DC_VALUE_OPERAND_RE.match(opnd)) is not None
+            and m.group("kind").upper() == "X"
+            for opnd in stmt.operands
+        )
+        if NON_MATERIAL_LABEL_SUFFIX_RE.search(label) and not (
+            has_hex_key and bit_size is not None and bit_size >= _HEX_KEY_MIN_BITS
+        ):
             return
         self.findings.append(
             CryptoFinding(
                 asset_type=AssetType.RELATED_CRYPTO_MATERIAL,
                 name=label,
                 material_type=_classify_material_type(label),
+                material_size_bits=bit_size,
+                csect=self._current_csect,
                 properties=(("cbom:hlasm:hardcoded", "true"),),
                 file_path=self.file_path,
-                line_numbers=orig_lines,
-                symbols=(label, op),
-                context_snippet=snippet,
+                line_numbers=stmt.orig_lines,
+                symbols=(label, stmt.op),
+                context_snippet=stmt.snippet,
             )
         )
 
-    def enterStatement(self, ctx: HLASMCryptoParser.StatementContext) -> None:
-        if not ctx.operation():
-            return
-
-        orig_lines, snippet = self._resolve_source_location(ctx)
-        label = str(ctx.label().getText()).upper() if ctx.label() else ""
-        op = str(ctx.operation().getText()).upper()
-        operands = (
-            tuple(str(o.getText()).upper() for o in ctx.operandList().operand())
-            if ctx.operandList()
-            else ()
-        )
-
-        # Track EQU symbolic constants (e.g., AES128 EQU 18)
-        if op == "EQU" and label and operands:
-            val = self._parse_immediate(operands[0])
-            if val is not None:
-                self.equ_symbols[label] = val
-            return
-
-        joined_operands = ",".join(operands)
-        # Preserve token order while deduplicating within a single statement
-        operand_tokens = tuple(dict.fromkeys(_IDENTIFIER_RE.findall(joined_operands)))
-
-        self._check_cpacf(op, orig_lines, snippet)
-        self._check_icsf(op, operand_tokens, orig_lines, snippet)
-        self._check_racf(op, operand_tokens, orig_lines, snippet)
-        self._check_system_ssl(op, joined_operands, orig_lines, snippet)
-        self._check_hardcoded_material(label, op, operands, orig_lines, snippet)
-
-        if op not in _NON_EXEC_DIRECTIVES:
-            self.recent_ops.append((op, operands))
+    def _emit_uncalled_vcons(self) -> None:
+        for _label, (target, stmt, csect) in self._vcon_defs.items():
+            if target in self._called_services:
+                continue
+            saved_csect = self._current_csect
+            self._current_csect = csect
+            if target in ICSF_SERVICES:
+                self._check_icsf(stmt, (target,), ())
+            elif target in RACF_SERVICES:
+                self._check_racf(stmt, (target,))
+            self._current_csect = saved_csect
 
 
-__all__ = ["CryptoFinding", "HLASMCBOMListener"]
+__all__ = ["CryptoFinding", "HLASMCBOMListener", "SymbolContext"]

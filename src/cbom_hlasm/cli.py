@@ -10,7 +10,8 @@ from pathlib import Path
 from . import __version__
 from .cbom_builder import build_cyclonedx_cbom
 from .models import CryptoFinding
-from .scanner import iter_hlasm_files, scan_hlasm_file
+from .normalizer import SourceFormat
+from .scanner import HLASM_EXTENSIONS, iter_hlasm_files, scan_hlasm_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +48,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Source file text encoding (default: utf-8; e.g. cp037, cp1047)",
     )
     parser.add_argument(
+        "--format",
+        dest="source_format",
+        choices=[fmt.value for fmt in SourceFormat],
+        default=SourceFormat.AUTO.value,
+        help="HLASM source layout: auto (default), fixed (80-col), or free",
+    )
+    parser.add_argument(
+        "-I",
+        "--copybook-path",
+        dest="copybook_paths",
+        action="append",
+        type=Path,
+        default=[],
+        help="Directory to search for HLASM COPY members (repeatable)",
+    )
+    parser.add_argument(
+        "--extensions",
+        default=",".join(sorted(HLASM_EXTENSIONS)),
+        help="Comma-separated file extensions for directory scans",
+    )
+    parser.add_argument(
+        "--include-extensionless",
+        action="store_true",
+        help="Include extensionless text files (e.g., extracted z/OS PDS members)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -70,10 +97,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(levelname)s: %(message)s",
     )
 
+    extensions = frozenset(
+        ext.strip() for ext in args.extensions.split(",") if ext.strip()
+    )
+    source_format = SourceFormat(args.source_format)
+
     all_findings: list[CryptoFinding] = []
     try:
-        for file_path in iter_hlasm_files(args.targets):
-            all_findings.extend(scan_hlasm_file(file_path, encoding=args.encoding))
+        for file_path in iter_hlasm_files(
+            args.targets,
+            extensions=extensions,
+            include_extensionless=args.include_extensionless,
+        ):
+            all_findings.extend(
+                scan_hlasm_file(
+                    file_path,
+                    encoding=args.encoding,
+                    source_format=source_format,
+                    copybook_paths=args.copybook_paths,
+                )
+            )
     except OSError as exc:
         print(f"cbom-hlasm: error: {exc}", file=sys.stderr)
         return 2

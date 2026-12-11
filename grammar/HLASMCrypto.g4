@@ -24,7 +24,8 @@ operandList
     ;
 
 operand
-    : LPAREN operandList RPAREN          # NestedOperand
+    : SYMBOL '=' operand                 # KeywordOperand
+    | LPAREN operandList RPAREN          # NestedOperand
     | SYMBOL LPAREN operandList RPAREN   # IndexedOrMacroOperand
     | NUMBER? SYMBOL STRING              # TypedConstantOperand
     | LITERAL                            # LiteralOperand
@@ -33,13 +34,14 @@ operand
     ;
 
 expression
-    : atom (('+' | '-' | '*' | '/') atom)*
+    : atom (('+' | '-' | '*' | '/' | '|' | '&') atom)*
     ;
 
 atom
     : SYMBOL
     | NUMBER
     | '*'
+    | LPAREN expression RPAREN
     ;
 
 remark
@@ -48,7 +50,8 @@ remark
 
 // Lexer Rules
 LITERAL : '=' '\'' (~['\r\n] | '\'\'')* '\''
-        | '=' [A-Za-z0-9]+ '\'' (~['\r\n])* '\'' ;
+        | '=' [A-Za-z0-9]+ '\'' (~['\r\n] | '\'\'')* '\''
+        | '=' [A-Za-z0-9]+ '(' ~[)\r\n]* ')' ;
 STRING  : '\'' (~['\r\n] | '\'\'')* '\'' ;
 SYMBOL  : [A-Za-z@#$_.][A-Za-z0-9@#$_.]* ;
 NUMBER  : [0-9]+ | [Xx] '\'' [0-9A-Fa-f]+ '\'' | [Bb] '\'' [01]+ '\'' ;

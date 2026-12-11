@@ -17,8 +17,8 @@ from cbom_hlasm.models import (
     CryptoPrimitive,
     MaterialType,
 )
-from cbom_hlasm.normalizer import normalize_hlasm
-from cbom_hlasm.scanner import scan_hlasm_source
+from cbom_hlasm.normalizer import SourceFormat, normalize_hlasm
+from cbom_hlasm.scanner import iter_hlasm_files, scan_hlasm_source
 from cbom_hlasm.validation import validate_cyclonedx_cbom
 
 
@@ -275,6 +275,170 @@ def test_phase2_icsf_64bit_pkcs11_and_system_ssl_enrichment() -> None:
 
     cbom = build_cyclonedx_cbom(findings)
     assert validate_cyclonedx_cbom(cbom) == []
+
+
+def test_phase3_icsf_ruleary_pqc_and_csect_attribution() -> None:
+    source = "\n".join(
+        [
+            "PQCSVC   CSECT",
+            "         CALL  CSNBSAE,(RC,RSN,EXL,EXD,RCNT,GCMRULE),VL",
+            "         CALL  CSNDDSG,(RC,RSN,EXL,EXD,RCNT,PQCRULE),VL",
+            "         CALL  CSNBOWH,(RC,RSN,EXL,EXD,RCNT,SHARULE),VL",
+            "GCMRULE  DC    CL8'AES     ',CL8'GCM     '",
+            "PQCRULE  DC    CL8'ML-DSA-65'",
+            "SHARULE  DC    CL8'SHA-256 '",
+            "         END   PQCSVC",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    by_name = {f.name: f for f in findings}
+
+    assert "AES-GCM (CSNBSAE)" in by_name
+    assert by_name["AES-GCM (CSNBSAE)"].primitive is CryptoPrimitive.AE
+    assert by_name["AES-GCM (CSNBSAE)"].mode is CipherMode.GCM
+    assert by_name["AES-GCM (CSNBSAE)"].csect == "PQCSVC"
+    assert not by_name["AES-GCM (CSNBSAE)"].unresolved
+
+    assert "ML-DSA-65 (CSNDDSG)" in by_name
+    pqc = by_name["ML-DSA-65 (CSNDDSG)"]
+    assert pqc.oid == "2.16.840.1.101.3.4.3.18"
+    assert pqc.nist_quantum_security_level == 3
+    assert pqc.parameter_set_id == "65"
+
+    assert "SHA-256 (CSNBOWH)" in by_name
+    assert by_name["SHA-256 (CSNBOWH)"].oid == "2.16.840.1.101.3.4.2.1"
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+    assert all(
+        "CSECT=PQCSVC" in occ.get("additionalContext", "")
+        for comp in cbom["components"]
+        for occ in comp["evidence"]["occurrences"]
+    )
+
+
+def test_phase3_dataflow_equ_expr_vcon_and_retry_loop() -> None:
+    source = "\n".join(
+        [
+            "DATAFLOW CSECT",
+            "AES128   EQU   18",
+            "DEC_BIT  EQU   X'80'",
+            "AES_DEC  EQU   AES128+DEC_BIT",
+            "         LHI   R2,AES128",
+            "         LR    R0,R2",
+            "         OILL  R0,X'80'",
+            "ENCLOOP  KMC   R2,R4",
+            "         BO    ENCLOOP",
+            "         L     R0,=F'20'",
+            "         KMA   R2,R4,R6",
+            "         L     R15,=V(CSNBHMAC)",
+            "         BASR  R14,R15",
+            "         L     R15,V_OWH",
+            "         BALR  R14,R15",
+            "         LINK  EP=CSNDPKE",
+            "V_OWH    DC    V(CSNBOWH)",
+            "V_UNUSED DC    V(IRRSDL64)",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+    by_name = {f.name: f for f in findings}
+
+    assert by_name["AES-128-CBC"].crypto_functions == ("decrypt",)
+    assert by_name["AES-256-GCM"].crypto_functions == ("encrypt", "tag")
+    assert "ICSF-HMAC" in by_name
+    assert "ICSF-One-Way-Hash" in by_name
+    assert "ICSF-PKA-Encrypt" in by_name
+    assert "RACF-R_datalib (IRRSDL64)" in by_name
+
+    # V_OWH was resolved at BALR, so CSNBOWH must not be double-reported at DC V(...)
+    owh_findings = [f for f in findings if f.name == "ICSF-One-Way-Hash"]
+    assert len(owh_findings) == 1
+    assert owh_findings[0].symbols == ("BALR", "CSNBOWH")
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+
+
+def test_phase3_hardcoded_material_heuristics_and_bit_size() -> None:
+    source = "\n".join(
+        [
+            "DRIVER   DC    CL8'IBMDRV01'",
+            "ARCHIVE  DC    CL4'DATA'",
+            "AES_MSG  DC    C'AES ENCRYPT FAILED'",
+            "KEY_LEN  DC    F'16'",
+            "AES_KEY  DC    XL32'00112233445566778899AABBCCDDEEFF"
+            "00112233445566778899AABBCCDDEEFF'",
+            "GCM_IV   DC    XL12'0102030405060708090A0B0C'",
+        ]
+    )
+    findings = scan_hlasm_source(source, source_format=SourceFormat.FREE)
+    by_name = {f.name: f for f in findings}
+
+    assert set(by_name) == {"AES_KEY", "GCM_IV"}
+    assert by_name["AES_KEY"].material_size_bits == 256
+    assert by_name["GCM_IV"].material_type is MaterialType.INITIALIZATION_VECTOR
+    assert by_name["GCM_IV"].material_size_bits == 96
+
+    cbom = build_cyclonedx_cbom(findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+    aes_key_comp = next(c for c in cbom["components"] if c["name"] == "AES_KEY")
+    assert (
+        aes_key_comp["cryptoProperties"]["relatedCryptoMaterialProperties"]["size"]
+        == 256
+    )
+
+
+def test_phase3_copybook_resolution_free_format_and_pds_members(
+    tmp_path: Path,
+) -> None:
+    maclib = tmp_path / "maclib"
+    maclib.mkdir()
+    (maclib / "MYEQUS.mac").write_text(
+        "MYGCM    EQU   20\nMYRULE   DC    CL8'ML-KEM-768'\n",
+        encoding="utf-8",
+    )
+
+    pds_dir = tmp_path / "pds"
+    pds_dir.mkdir()
+    member = pds_dir / "PAYMOD01"
+    member.write_text(
+        "\n".join(
+            [
+                "         COPY  MYEQUS",
+                "         LHI   R0,MYGCM",
+                "         KMA   R2,R4,R6",
+                "         CALL  CSNDPKG,(RC,RSN,MYRULE)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (pds_dir / "BINLOAD").write_bytes(b"\x00\x01\x02BINARY_OBJECT")
+
+    discovered = list(iter_hlasm_files([pds_dir], include_extensionless=True))
+    assert discovered == [member]
+
+    findings = scan_hlasm_file(member, copybook_paths=[maclib])
+    names = {f.name for f in findings}
+    assert "AES-256-GCM" in names
+    assert "ML-KEM-768 (CSNDPKG)" in names
+
+    # Fixed-format quoted string continuation preserves trailing spaces inside quotes
+    line1 = "RULE1    DC    CL16'AES".ljust(71) + "X00010000"
+    line2 = " " * 15 + "GCM     '".ljust(56) + " 00020000"
+    norm_text, _ = normalize_hlasm(
+        f"{line1}\n{line2}\n", source_format=SourceFormat.FIXED
+    )
+    assert "CL16'AES" in norm_text
+    assert "GCM     '" in norm_text
+
+    # Auto-detects FREE format for lines > 80 chars
+    long_line = (
+        "         CALL  CSNBSAE,(RETCD,RSNCD,EXITLEN,EXITDATA,RULECNT,RULEARY,"
+        "KEYID,TEXTLEN,TEXT,CHAINLEN,CHAINDAT)\n"
+    )
+    assert len(long_line.strip()) > 80
+    free_findings = scan_hlasm_source(long_line, source_format=SourceFormat.AUTO)
+    assert any(f.name == "ICSF-Symmetric-Alg-Encipher" for f in free_findings)
 
 
 def test_cbom_deduplicates_findings_and_supports_deterministic_hooks() -> None:
