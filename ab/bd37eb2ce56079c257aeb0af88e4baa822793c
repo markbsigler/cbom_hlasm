@@ -1,0 +1,22 @@
+grammar/HLASMCrypto.g4
+  s_7dcdc14ff790cf::t_7b92a4559b23c0 8-10,23-24,28-37,45,53-65
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_54904ecc9a1ac5 714-715,719-729,731-746
+  s_7dcdc14ff790cf::t_0ddbc43ca0d74d 716-718,730,747-749
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "abbd37eb2ce56079c257aeb0af88e4baa822793c",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
