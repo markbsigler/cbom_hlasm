@@ -1,0 +1,43 @@
+src/cbom_hlasm/knowledge_base.py
+  s_7dcdc14ff790cf::t_3c38868210365a 1729-1737,1740-1742
+src/cbom_hlasm/_expr.py
+  s_7dcdc14ff790cf::t_615479e3bfbf61 1-32,36-124,126,135-215
+  s_7dcdc14ff790cf::t_a5039e535efd08 33-35
+  s_7dcdc14ff790cf::t_312527b7938a10 125,127-134
+tests/test_scanner.py
+  s_7dcdc14ff790cf::t_3d38c3d3f5271c 314
+  s_7dcdc14ff790cf::t_24f411dc36fc5d 20-21
+  s_7dcdc14ff790cf::t_65a7ea561e9d86 280-313,315-443
+src/cbom_hlasm/normalizer.py
+  s_7dcdc14ff790cf::t_6b84bb9c17e7b7 1,3,14-15,17-47,49-57,59-60,83,85-92,112-138,150-151
+  s_7dcdc14ff790cf::t_a5039e535efd08 78-82
+grammar/HLASMCrypto.g4
+  s_7dcdc14ff790cf::t_b19607544a93b3 27-28,37,44,53-54
+src/cbom_hlasm/listener.py
+  s_7dcdc14ff790cf::t_9a4bdfe9c24b8a 188-189,195,199,206,210-211,296-312,314-346,363,372-373
+  s_7dcdc14ff790cf::t_1d4aa60b8c60b5 5,8-14,22-23,26,33,41-42,44-48,52-58,60,65-66,68-93,107,117,119-125,129-155,170-187,190-194,196-198,200-205,207-209,212-246,250-295,347-362,364-370,374-376,380-381,392,395,397,434,438,440,444-462,465-467,469-472,476-516,520-523,525-527,529-531,533-535,539-542,551,557-559,565,567-568,570,572-576,585,591-593,597-601,603-611,618-619,622-624,628-638,641
+  s_7dcdc14ff790cf::t_9cc0db1964fd31 313
+  s_7dcdc14ff790cf::t_a5039e535efd08 49-50,247-249
+  s_7dcdc14ff790cf::t_930c832ccfc6f9 371
+src/cbom_hlasm/scanner.py
+  s_7dcdc14ff790cf::t_253a9bc82c01d6 4,15,17,21-35,56-78,81,83-86,100-101,103-104,106-147,151-162,165-188,192-204,207-223,230,236-238,245-252,260
+  s_7dcdc14ff790cf::t_9c2162915bace7 5,16,80,82,102,148-150,189-191
+src/cbom_hlasm/cli.py
+  s_7dcdc14ff790cf::t_a78c7d9fe08cfa 13-14,50-75,100-104,107-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "73f053b5d86772dc74b973b2cfe05a75329adf06",
+  "prompts": {},
+  "sessions": {
+    "s_7dcdc14ff790cf": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "d19686ec-7b20-4a30-99e5-fcf02237983c",
+        "model": "unknown"
+      },
+      "human_author": "Mark B. Sigler <markbsigler@gmail.com>"
+    }
+  }
+}
