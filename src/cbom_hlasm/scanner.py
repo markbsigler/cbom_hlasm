@@ -13,6 +13,7 @@ from typing import Final
 from antlr4 import CommonTokenStream, InputStream, ParseTreeWalker
 from antlr4.error.ErrorListener import ErrorListener
 
+from .config import CustomMacroRule, PolicyConfig
 from .generated.HLASMCryptoLexer import HLASMCryptoLexer
 from .generated.HLASMCryptoParser import HLASMCryptoParser
 from .listener import HLASMCBOMListener, SymbolContext
@@ -140,6 +141,7 @@ def _run_listener(
     *,
     file_path: str,
     initial_symbols: SymbolContext | None = None,
+    custom_macros: Mapping[str, CustomMacroRule] | None = None,
 ) -> tuple[HLASMCBOMListener, tuple[ParseDiagnostic, ...]]:
     input_stream = InputStream(normalized_text)
     error_listener = _LoggingErrorListener(file_path, line_map)
@@ -158,6 +160,7 @@ def _run_listener(
         file_path=file_path,
         line_map=line_map,
         initial_symbols=initial_symbols,
+        custom_macros=custom_macros,
     )
     ParseTreeWalker().walk(listener, tree)
     return listener, tuple(error_listener.diagnostics)
@@ -174,6 +177,7 @@ def _load_copybook_symbols(  # noqa: PLR0913
     source_format: SourceFormat,
     seen: set[Path],
     cache: dict[Path, _CopybookCacheEntry] | None = None,
+    custom_macros: Mapping[str, CustomMacroRule] | None = None,
 ) -> tuple[SymbolContext, list[_CopyResult]]:
     """Pre-scan COPY members referenced by *normalized_text* and collect symbols."""
     merged = SymbolContext()
@@ -212,12 +216,14 @@ def _load_copybook_symbols(  # noqa: PLR0913
             source_format=source_format,
             seen=seen,
             cache=cache,
+            custom_macros=custom_macros,
         )
         copy_listener, copy_diags = _run_listener(
             norm_copy,
             copy_line_map,
             file_path=str(resolved),
             initial_symbols=nested_syms,
+            custom_macros=custom_macros,
         )
 
         exported = copy_listener.export_symbols()
@@ -243,8 +249,10 @@ def _scan_source_detailed(  # noqa: PLR0913
     copybook_paths: Sequence[Path] = (),
     encoding: str = "utf-8",
     copybook_cache: dict[Path, _CopybookCacheEntry] | None = None,
+    config: PolicyConfig | None = None,
 ) -> tuple[list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
     normalized_text, line_map = normalize_hlasm(raw_source, source_format=source_format)
+    custom_macros = config.custom_macro_map() if config is not None else None
 
     seen_copybooks: set[Path] = set()
     if file_path != "<memory>":
@@ -259,23 +267,26 @@ def _scan_source_detailed(  # noqa: PLR0913
         source_format=source_format,
         seen=seen_copybooks,
         cache=copybook_cache,
+        custom_macros=custom_macros,
     )
     listener, parse_diags = _run_listener(
         normalized_text,
         line_map,
         file_path=file_path,
         initial_symbols=copy_symbols,
+        custom_macros=custom_macros,
     )
     return list(listener.findings), parse_diags, copy_results
 
 
-def scan_hlasm_source(
+def scan_hlasm_source(  # noqa: PLR0913
     raw_source: str,
     *,
     file_path: str = "<memory>",
     source_format: SourceFormat = SourceFormat.AUTO,
     copybook_paths: Sequence[Path] = (),
     encoding: str = "utf-8",
+    config: PolicyConfig | None = None,
 ) -> list[CryptoFinding]:
     """Scan raw HLASM source text and return extracted cryptographic findings."""
     own_findings, _, copy_results = _scan_source_detailed(
@@ -284,6 +295,7 @@ def scan_hlasm_source(
         source_format=source_format,
         copybook_paths=copybook_paths,
         encoding=encoding,
+        config=config,
     )
     all_findings: list[CryptoFinding] = []
     for _, cb_findings, _ in copy_results:
@@ -292,12 +304,14 @@ def scan_hlasm_source(
     return all_findings
 
 
-def _scan_file_with_cache(
+def _scan_file_with_cache(  # noqa: PLR0913
     path: Path,
     encoding: str,
     source_format: SourceFormat,
     copybook_paths: tuple[Path, ...],
+    *,
     copybook_cache: dict[Path, _CopybookCacheEntry] | None = None,
+    config: PolicyConfig | None = None,
 ) -> tuple[Path, list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
     raw_source = path.read_text(encoding=encoding, errors="replace")
     own_findings, parse_diags, copy_results = _scan_source_detailed(
@@ -307,15 +321,18 @@ def _scan_file_with_cache(
         copybook_paths=copybook_paths,
         encoding=encoding,
         copybook_cache=copybook_cache,
+        config=config,
     )
     return path.resolve(), own_findings, parse_diags, copy_results
 
 
 def _scan_file_worker(
-    args: tuple[Path, str, SourceFormat, tuple[Path, ...]],
+    args: tuple[Path, str, SourceFormat, tuple[Path, ...], PolicyConfig | None],
 ) -> tuple[Path, list[CryptoFinding], tuple[ParseDiagnostic, ...], list[_CopyResult]]:
-    path, encoding, source_format, copybook_paths = args
-    return _scan_file_with_cache(path, encoding, source_format, copybook_paths)
+    path, encoding, source_format, copybook_paths, config = args
+    return _scan_file_with_cache(
+        path, encoding, source_format, copybook_paths, config=config
+    )
 
 
 def scan_hlasm_file(
@@ -324,10 +341,11 @@ def scan_hlasm_file(
     encoding: str = "utf-8",
     source_format: SourceFormat = SourceFormat.AUTO,
     copybook_paths: Sequence[Path] = (),
+    config: PolicyConfig | None = None,
 ) -> list[CryptoFinding]:
     """Read and scan a single HLASM source file."""
     _, own_findings, _, copy_results = _scan_file_with_cache(
-        path, encoding, source_format, tuple(copybook_paths)
+        path, encoding, source_format, tuple(copybook_paths), config=config
     )
     all_findings: list[CryptoFinding] = []
     for _, cb_findings, _ in copy_results:
@@ -345,6 +363,7 @@ def scan_paths(  # noqa: PLR0913
     extensions: AbstractSet[str] = HLASM_EXTENSIONS,
     include_extensionless: bool = False,
     jobs: int = 1,
+    config: PolicyConfig | None = None,
 ) -> ScanReport:
     """Scan files/directories (optionally in parallel) and return a ScanReport."""
     if jobs < 1:
@@ -361,14 +380,19 @@ def scan_paths(  # noqa: PLR0913
     cp_tuple = tuple(copybook_paths)
 
     if jobs > 1 and len(files) > 1:
-        tasks = [(path, encoding, source_format, cp_tuple) for path in files]
+        tasks = [(path, encoding, source_format, cp_tuple, config) for path in files]
         with ProcessPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
             raw_results = list(pool.map(_scan_file_worker, tasks))
     else:
         copybook_cache: dict[Path, _CopybookCacheEntry] = {}
         raw_results = [
             _scan_file_with_cache(
-                path, encoding, source_format, cp_tuple, copybook_cache
+                path,
+                encoding,
+                source_format,
+                cp_tuple,
+                copybook_cache=copybook_cache,
+                config=config,
             )
             for path in files
         ]

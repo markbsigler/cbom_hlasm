@@ -63,6 +63,7 @@ class SarifResultDict(TypedDict):
     message: dict[str, str]
     locations: list[dict[str, object]]
     properties: dict[str, str]
+    suppressions: NotRequired[list[dict[str, str]]]
 
 
 class SarifRunDict(TypedDict):
@@ -79,6 +80,28 @@ SarifReportDict = TypedDict(
         "runs": list[SarifRunDict],
     },
 )
+
+
+class CBOMComponentChangeDict(TypedDict):
+    """Summary of attribute/occurrence drift for a single cryptographic asset."""
+
+    name: str
+    assetType: str
+    changedFields: list[str]
+    before: dict[str, object]
+    after: dict[str, object]
+
+
+class CBOMDiffDict(TypedDict):
+    """Structured diff between baseline and current CycloneDX 1.6 CBOMs."""
+
+    baselineComponents: int
+    currentComponents: int
+    added: list[CryptoAssetComponentDict]
+    removed: list[CryptoAssetComponentDict]
+    changed: list[CBOMComponentChangeDict]
+    unchanged: int
+    hasChanges: bool
 
 
 def _risk_to_sarif_level(risk: RiskLevel) -> str:
@@ -123,20 +146,31 @@ def build_sarif_report(
         if region:
             physical["region"] = region
 
-        results.append(
-            {
-                "ruleId": item.rule_id.value,
-                "level": _risk_to_sarif_level(item.risk),
-                "message": {"text": f"{item.message} {item.recommendation}"},
-                "locations": [{"physicalLocation": physical}],
-                "properties": {
-                    "assetName": finding.name,
-                    "risk": item.risk.value,
-                    "quantumStatus": item.quantum_status,
-                    "csect": finding.csect or "",
-                },
-            }
-        )
+        props = {
+            "assetName": finding.name,
+            "risk": item.risk.value,
+            "quantumStatus": item.quantum_status,
+            "csect": finding.csect or "",
+        }
+        if item.suppressed:
+            props["suppressed"] = "true"
+        result_entry: SarifResultDict = {
+            "ruleId": item.rule_id.value,
+            "level": _risk_to_sarif_level(item.risk),
+            "message": {"text": f"{item.message} {item.recommendation}"},
+            "locations": [{"physicalLocation": physical}],
+            "properties": props,
+        }
+        if item.suppressed:
+            result_entry["suppressions"] = [
+                {
+                    "kind": "external",
+                    "justification": (
+                        item.suppression_reason or "Suppressed by policy configuration"
+                    ),
+                }
+            ]
+        results.append(result_entry)
 
     run: SarifRunDict = {
         "tool": {
@@ -197,7 +231,11 @@ def build_markdown_report(
         "broken": 0,
         "review-required": 0,
     }
+    suppressed_count = 0
     for item in assessments:
+        if item.suppressed:
+            suppressed_count += 1
+            continue
         counts[item.risk] += 1
         q_counts[item.quantum_status] = q_counts.get(item.quantum_status, 0) + 1
 
@@ -214,6 +252,7 @@ def build_markdown_report(
         f"| High (quantum-vulnerable asymmetric) | {counts[RiskLevel.HIGH]} |",
         f"| Medium (unresolved / review required) | {counts[RiskLevel.MEDIUM]} |",
         f"| Low (baseline compliant) | {counts[RiskLevel.LOW]} |",
+        f"| Suppressed (policy) | {suppressed_count} |",
         f"| Quantum-safe findings | {q_counts['quantum-safe']} |",
         f"| Parse diagnostics | {parse_errors} |",
         "",
@@ -227,8 +266,13 @@ def build_markdown_report(
         line_str = f":{f.line_numbers[0]}" if f.line_numbers else ""
         loc = f"`{f.file_path}{line_str}`"
         csect = f.csect or "-"
+        risk_cell = (
+            f"{item.risk.value.upper()} (suppressed)"
+            if item.suppressed
+            else item.risk.value.upper()
+        )
         lines.append(
-            f"| {item.risk.value.upper()} | {item.quantum_status} | "
+            f"| {risk_cell} | {item.quantum_status} | "
             f"{f.name} | {csect} | {loc} | {item.rule_id.value} |"
         )
     if diagnostics:
@@ -396,8 +440,130 @@ def merge_cyclonedx_cboms(
     }
 
 
+def _component_diff_snapshot(comp: CryptoAssetComponentDict) -> dict[str, object]:
+    cp = comp.get("cryptoProperties", {})
+    algo = cp.get("algorithmProperties", {})
+    proto = cp.get("protocolProperties", {})
+    occ_list = comp.get("evidence", {}).get("occurrences", [])
+    locations = sorted(
+        f"{o.get('location', '')}:{o.get('line', '')}:{o.get('symbol', '')}"
+        for o in occ_list
+    )
+    props = sorted(f"{p['name']}={p['value']}" for p in comp.get("properties", []))
+    suites = sorted(str(s.get("name", "")) for s in proto.get("cipherSuites", []))
+    return {
+        "cryptoFunctions": sorted(algo.get("cryptoFunctions", [])),
+        "padding": algo.get("padding"),
+        "classicalSecurityLevel": algo.get("classicalSecurityLevel"),
+        "nistQuantumSecurityLevel": algo.get("nistQuantumSecurityLevel"),
+        "cipherSuites": suites,
+        "locations": locations,
+        "properties": props,
+    }
+
+
+def diff_cyclonedx_cboms(
+    baseline: CycloneDXCBOMDict,
+    current: CycloneDXCBOMDict,
+) -> CBOMDiffDict:
+    """Compare a baseline and current CycloneDX 1.6 CBOM for cryptographic drift."""
+    base_map: dict[tuple[object, ...], CryptoAssetComponentDict] = {}
+    for comp in baseline.get("components", []):
+        if comp["type"] == "cryptographic-asset":
+            base_map[_component_merge_key(comp)] = comp
+
+    curr_map: dict[tuple[object, ...], CryptoAssetComponentDict] = {}
+    for comp in current.get("components", []):
+        if comp["type"] == "cryptographic-asset":
+            curr_map[_component_merge_key(comp)] = comp
+
+    added = [
+        copy.deepcopy(comp) for key, comp in curr_map.items() if key not in base_map
+    ]
+    removed = [
+        copy.deepcopy(comp) for key, comp in base_map.items() if key not in curr_map
+    ]
+
+    changed: list[CBOMComponentChangeDict] = []
+    unchanged = 0
+    for key, base_comp in base_map.items():
+        curr_comp = curr_map.get(key)
+        if curr_comp is None:
+            continue
+        before_snap = _component_diff_snapshot(base_comp)
+        after_snap = _component_diff_snapshot(curr_comp)
+        diff_fields = [k for k in before_snap if before_snap[k] != after_snap[k]]
+        if diff_fields:
+            changed.append(
+                {
+                    "name": curr_comp["name"],
+                    "assetType": str(curr_comp["cryptoProperties"]["assetType"]),
+                    "changedFields": diff_fields,
+                    "before": {k: before_snap[k] for k in diff_fields},
+                    "after": {k: after_snap[k] for k in diff_fields},
+                }
+            )
+        else:
+            unchanged += 1
+
+    return {
+        "baselineComponents": len(base_map),
+        "currentComponents": len(curr_map),
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unchanged": unchanged,
+        "hasChanges": bool(added or removed or changed),
+    }
+
+
+def build_diff_markdown_report(
+    diff: CBOMDiffDict,
+    *,
+    baseline_label: str = "baseline",
+    current_label: str = "current",
+) -> str:
+    """Render a human-readable Markdown drift report from a CBOMDiffDict."""
+    lines = [
+        f"# HLASM CBOM Diff — `{baseline_label}` -> `{current_label}`",
+        "",
+        "| Metric | Count |",
+        "| --- | ---: |",
+        f"| Baseline assets | {diff['baselineComponents']} |",
+        f"| Current assets | {diff['currentComponents']} |",
+        f"| Added | {len(diff['added'])} |",
+        f"| Removed | {len(diff['removed'])} |",
+        f"| Changed | {len(diff['changed'])} |",
+        f"| Unchanged | {diff['unchanged']} |",
+    ]
+    if diff["added"]:
+        lines.extend(["", "## Added Assets", ""])
+        for comp in diff["added"]:
+            asset_type = comp["cryptoProperties"]["assetType"]
+            lines.append(f"- **{comp['name']}** (`{asset_type}`)")
+    if diff["removed"]:
+        lines.extend(["", "## Removed Assets", ""])
+        for comp in diff["removed"]:
+            asset_type = comp["cryptoProperties"]["assetType"]
+            lines.append(f"- **{comp['name']}** (`{asset_type}`)")
+    if diff["changed"]:
+        lines.extend(["", "## Changed Assets", ""])
+        for change in diff["changed"]:
+            fields_str = ", ".join(change["changedFields"])
+            lines.append(
+                f"- **{change['name']}** (`{change['assetType']}`): "
+                f"changed {fields_str}"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
 __all__ = [
+    "CBOMComponentChangeDict",
+    "CBOMDiffDict",
+    "build_diff_markdown_report",
     "build_markdown_report",
     "build_sarif_report",
+    "diff_cyclonedx_cboms",
     "merge_cyclonedx_cboms",
 ]

@@ -1,12 +1,18 @@
 """Cryptographic risk and post-quantum readiness policy engine."""
 
+from __future__ import annotations
+
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from .models import AssetType, CipherMode, CryptoFinding, CryptoPrimitive
+
+if TYPE_CHECKING:
+    from .config import PolicyConfig
 
 
 class RiskLevel(StrEnum):
@@ -65,6 +71,8 @@ class PolicyAssessment:
     quantum_status: str
     message: str
     recommendation: str
+    suppressed: bool = False
+    suppression_reason: str | None = None
 
 
 def _is_broken_algorithm(finding: CryptoFinding) -> bool:
@@ -149,8 +157,29 @@ def _evaluate_critical(finding: CryptoFinding) -> PolicyAssessment | None:
     return None
 
 
-def evaluate_finding(finding: CryptoFinding) -> PolicyAssessment:
-    """Evaluate a cryptographic finding for classical risk and PQC readiness."""
+def _apply_policy_config(
+    assessment: PolicyAssessment,
+    config: PolicyConfig | None,
+    today: date | None,
+) -> PolicyAssessment:
+    if config is None:
+        return assessment
+
+    overrides = config.override_map()
+    if assessment.rule_id in overrides:
+        assessment = replace(assessment, risk=overrides[assessment.rule_id])
+
+    for supp in config.suppressions:
+        if supp.matches(assessment.finding, assessment.rule_id, today=today):
+            return replace(
+                assessment,
+                suppressed=True,
+                suppression_reason=supp.reason,
+            )
+    return assessment
+
+
+def _evaluate_base(finding: CryptoFinding) -> PolicyAssessment:
     critical = _evaluate_critical(finding)
     if critical is not None:
         return critical
@@ -206,17 +235,34 @@ def evaluate_finding(finding: CryptoFinding) -> PolicyAssessment:
     )
 
 
-def evaluate_findings(findings: Iterable[CryptoFinding]) -> list[PolicyAssessment]:
+def evaluate_finding(
+    finding: CryptoFinding,
+    *,
+    config: PolicyConfig | None = None,
+    today: date | None = None,
+) -> PolicyAssessment:
+    """Evaluate a cryptographic finding for classical risk and PQC readiness."""
+    return _apply_policy_config(_evaluate_base(finding), config, today)
+
+
+def evaluate_findings(
+    findings: Iterable[CryptoFinding],
+    *,
+    config: PolicyConfig | None = None,
+    today: date | None = None,
+) -> list[PolicyAssessment]:
     """Evaluate a sequence of findings against the policy engine."""
-    return [evaluate_finding(f) for f in findings]
+    return [evaluate_finding(f, config=config, today=today) for f in findings]
 
 
 def exceeds_threshold(
     assessments: Iterable[PolicyAssessment], threshold: RiskLevel
 ) -> bool:
-    """Return True if any assessment has risk >= *threshold*."""
+    """Return True if any non-suppressed assessment has risk >= *threshold*."""
     min_rank = RISK_RANK[threshold]
-    return any(RISK_RANK[item.risk] >= min_rank for item in assessments)
+    return any(
+        not item.suppressed and RISK_RANK[item.risk] >= min_rank for item in assessments
+    )
 
 
 __all__ = [

@@ -3,21 +3,26 @@
 import json
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from itertools import count
 from pathlib import Path
 
 import pytest
 
 from cbom_hlasm import (
+    CustomMacroRule,
     PolicyRuleId,
     RiskLevel,
     __version__,
     build_cyclonedx_cbom,
+    build_diff_markdown_report,
     build_markdown_report,
     build_sarif_report,
+    diff_cyclonedx_cboms,
     evaluate_findings,
     exceeds_threshold,
+    load_policy_config,
+    loads_policy_config,
     merge_cyclonedx_cboms,
     scan_paths,
 )
@@ -1203,6 +1208,7 @@ def test_phase6_copybook_cache_and_structured_diagnostics(
         *,
         file_path: str,
         initial_symbols: SymbolContext | None = None,
+        custom_macros: Mapping[str, CustomMacroRule] | None = None,
     ) -> tuple[HLASMCBOMListener, tuple[ParseDiagnostic, ...]]:
         parsed_files.append(file_path)
         return orig_run(
@@ -1210,6 +1216,7 @@ def test_phase6_copybook_cache_and_structured_diagnostics(
             line_map,
             file_path=file_path,
             initial_symbols=initial_symbols,
+            custom_macros=custom_macros,
         )
 
     monkeypatch.setattr(scanner_mod, "_run_listener", spy_run)
@@ -1328,3 +1335,207 @@ def test_phase7_enterprise_corpus_directives_and_ebcdic_encoding(
     assert "ML-DSA (CSNDDSG)" in by_name
     cbom = build_cyclonedx_cbom(report.findings)
     assert validate_cyclonedx_cbom(cbom) == []
+
+
+def test_phase8_toml_config_custom_macros_overrides_and_suppressions(
+    tmp_path: Path,
+) -> None:
+    toml_text = """
+[policy.overrides]
+"HLASM-CRYPTO-006" = "low"
+"HLASM-CRYPTO-005" = "critical"
+
+[[custom_macros]]
+opcode = "CORPENCR"
+name = "AES-256-GCM"
+primitive = "ae"
+mode = "gcm"
+parameter_set_id = "256"
+oid = "2.16.840.1.101.3.4.1.46"
+classical_security_level = 256
+nist_quantum_security_level = 1
+crypto_functions = ["encrypt", "decrypt"]
+execution_environment = "hardware"
+
+[[suppressions]]
+reason = "Legacy payroll TDEA migration tracked in SEC-100"
+asset = "TDEA-*"
+csect = "LEGACY1"
+rule_id = "HLASM-CRYPTO-001"
+expires = "2027-06-30"
+"""
+    cfg_path = tmp_path / "cbom-hlasm.toml"
+    cfg_path.write_text(toml_text, encoding="utf-8")
+    cfg = load_policy_config(cfg_path)
+
+    src1 = tmp_path / "legacy.asm"
+    src1.write_text(
+        "\n".join(
+            [
+                "LEGACY1  CSECT",
+                "         LHI   R0,3",
+                "         KMC   R2,R4",
+                "         CORPENCR KEY=MYKEY,MODE=GCM",
+                "         END",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    src2 = tmp_path / "dynamic.asm"
+    src2.write_text(
+        "\n".join(
+            [
+                "DYNMOD   CSECT",
+                "         KMC   R2,R4",
+                "         END",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Verify custom macro works across parallel workers (-j 2)
+    report = scan_paths([src1, src2], jobs=2, config=cfg)
+    by_name = {f.name: f for f in report.findings}
+    assert "AES-256-GCM" in by_name
+    assert ("cbom:hlasm:custom-macro", "CORPENCR") in by_name["AES-256-GCM"].properties
+    assert "TDEA-192-CBC" in by_name
+
+    # Valid CycloneDX 1.6 output including custom macro finding
+    cbom = build_cyclonedx_cbom(report.findings)
+    assert validate_cyclonedx_cbom(cbom) == []
+
+    # Before expiry: TDEA-192-CBC suppressed, HLASM-CRYPTO-006 overridden to LOW
+    active_eval = evaluate_findings(report.findings, config=cfg, today=date(2026, 6, 1))
+    tdea_item = next(a for a in active_eval if a.finding.name == "TDEA-192-CBC")
+    assert tdea_item.suppressed is True
+    assert tdea_item.suppression_reason == (
+        "Legacy payroll TDEA migration tracked in SEC-100"
+    )
+    dyn_item = next(a for a in active_eval if a.finding.unresolved)
+    assert dyn_item.rule_id is PolicyRuleId.UNRESOLVED_SITE
+    assert dyn_item.risk is RiskLevel.LOW
+    assert not exceeds_threshold(active_eval, RiskLevel.MEDIUM)
+
+    # SARIF 2.1.0 & Markdown surface suppression metadata
+    sarif = build_sarif_report(active_eval)
+    tdea_sarif = next(
+        r
+        for r in sarif["runs"][0]["results"]
+        if r["properties"]["assetName"] == "TDEA-192-CBC"
+    )
+    assert "suppressions" in tdea_sarif
+    assert tdea_sarif["suppressions"][0]["kind"] == "external"
+    assert "SEC-100" in tdea_sarif["suppressions"][0]["justification"]
+    md = build_markdown_report(active_eval, files_scanned=2)
+    assert "| Suppressed (policy) | 1 |" in md
+    assert "CRITICAL (suppressed)" in md
+
+    # After expiry: suppression is no longer active and triggers CRITICAL threshold
+    expired_eval = evaluate_findings(
+        report.findings, config=cfg, today=date(2028, 1, 1)
+    )
+    assert exceeds_threshold(expired_eval, RiskLevel.CRITICAL)
+
+    # Empty suppression selector is rejected
+    with pytest.raises(ValueError, match="at least one of"):
+        loads_policy_config('[[suppressions]]\nreason = "blank"\n')
+
+
+def test_phase8_cbom_diff_and_cli_config_and_diff_flags(tmp_path: Path) -> None:
+    base_asm = tmp_path / "base.asm"
+    base_asm.write_text(
+        "\n".join(
+            [
+                "MOD1     CSECT",
+                "         LHI   R0,1",
+                "         KMC   R2,R4",
+                "         LHI   R0,18",
+                "         KMC   R2,R4",
+                "         END",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    curr_asm = tmp_path / "curr.asm"
+    curr_asm.write_text(
+        "\n".join(
+            [
+                "MOD1     CSECT",
+                "         LHI   R0,18",
+                "         KMC   R2,R4",
+                "         LHI   R0,20",
+                "         KMC   R2,R4",
+                "         END",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    base_cbom_path = tmp_path / "baseline.cbom.json"
+    assert main([str(base_asm), "-o", str(base_cbom_path)]) == 0
+    base_cbom = json.loads(base_cbom_path.read_text(encoding="utf-8"))
+
+    curr_cbom = build_cyclonedx_cbom(scan_hlasm_file(curr_asm))
+    diff = diff_cyclonedx_cboms(base_cbom, curr_cbom)
+    assert diff["hasChanges"] is True
+    assert [c["name"] for c in diff["added"]] == ["AES-256-CBC"]
+    assert [c["name"] for c in diff["removed"]] == ["DEA-CBC"]
+    assert [c["name"] for c in diff["changed"]] == ["AES-128-CBC"]
+    assert "locations" in diff["changed"][0]["changedFields"]
+
+    diff_md = build_diff_markdown_report(diff, baseline_label="v1", current_label="v2")
+    assert "## Added Assets" in diff_md
+    assert "## Removed Assets" in diff_md
+    assert "## Changed Assets" in diff_md
+    assert "AES-256-CBC" in diff_md
+    assert "DEA-CBC" in diff_md
+
+    # CLI --diff JSON and Markdown output
+    diff_json_out = tmp_path / "diff.json"
+    rc = main([str(curr_asm), "--diff", str(base_cbom_path), "-o", str(diff_json_out)])
+    assert rc == 0
+    parsed_diff = json.loads(diff_json_out.read_text(encoding="utf-8"))
+    assert parsed_diff["hasChanges"] is True
+    assert len(parsed_diff["added"]) == 1
+    assert len(parsed_diff["removed"]) == 1
+
+    diff_md_out = tmp_path / "diff.md"
+    rc_md = main(
+        [
+            str(curr_asm),
+            "--diff",
+            str(base_cbom_path),
+            "--output-format",
+            "markdown",
+            "-o",
+            str(diff_md_out),
+        ]
+    )
+    assert rc_md == 0
+    assert "# HLASM CBOM Diff" in diff_md_out.read_text(encoding="utf-8")
+
+    # CLI --config suppresses CRITICAL DEA-CBC so --fail-on critical exits 0
+    cfg_file = tmp_path / "policy.toml"
+    cfg_file.write_text(
+        '[[suppressions]]\nreason = "Approved waiver"\nasset = "DEA-CBC"\n',
+        encoding="utf-8",
+    )
+    out_cbom = tmp_path / "suppressed.cbom.json"
+    assert (
+        main(
+            [
+                str(base_asm),
+                "--config",
+                str(cfg_file),
+                "--fail-on",
+                "critical",
+                "-o",
+                str(out_cbom),
+            ]
+        )
+        == 0
+    )

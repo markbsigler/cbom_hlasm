@@ -8,6 +8,13 @@ except PackageNotFoundError:
     __version__ = "0.0.0.dev0"
 
 from .cbom_builder import build_cyclonedx_cbom
+from .config import (
+    CustomMacroRule,
+    PolicyConfig,
+    SuppressionRule,
+    load_policy_config,
+    loads_policy_config,
+)
 from .models import ParseDiagnostic
 from .normalizer import SourceFormat
 from .policy import (
@@ -19,8 +26,12 @@ from .policy import (
     exceeds_threshold,
 )
 from .reporters import (
+    CBOMComponentChangeDict,
+    CBOMDiffDict,
+    build_diff_markdown_report,
     build_markdown_report,
     build_sarif_report,
+    diff_cyclonedx_cboms,
     merge_cyclonedx_cboms,
 )
 from .scanner import (
@@ -33,20 +44,29 @@ from .scanner import (
 from .validation import validate_cyclonedx_cbom
 
 __all__ = [
+    "CBOMComponentChangeDict",
+    "CBOMDiffDict",
+    "CustomMacroRule",
     "ParseDiagnostic",
     "PolicyAssessment",
+    "PolicyConfig",
     "PolicyRuleId",
     "RiskLevel",
     "ScanReport",
     "SourceFormat",
+    "SuppressionRule",
     "__version__",
     "build_cyclonedx_cbom",
+    "build_diff_markdown_report",
     "build_markdown_report",
     "build_sarif_report",
+    "diff_cyclonedx_cboms",
     "evaluate_finding",
     "evaluate_findings",
     "exceeds_threshold",
     "iter_hlasm_files",
+    "load_policy_config",
+    "loads_policy_config",
     "merge_cyclonedx_cboms",
     "scan_hlasm_file",
     "scan_hlasm_source",

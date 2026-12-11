@@ -1,9 +1,11 @@
 """ANTLR4 parse-tree listener extracting cryptographic findings from HLASM."""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from ._cfg import (
     RegState,
@@ -20,6 +22,9 @@ from ._expr import (
 )
 from .generated.HLASMCryptoListener import HLASMCryptoListener
 from .generated.HLASMCryptoParser import HLASMCryptoParser
+
+if TYPE_CHECKING:
+    from .config import CustomMacroRule
 from .knowledge_base import (
     ATTLS_SYMBOLS,
     CPACF_DEFAULTS,
@@ -155,10 +160,14 @@ class HLASMCBOMListener(HLASMCryptoListener):
         line_map: Mapping[int, LogicalLine],
         *,
         initial_symbols: SymbolContext | None = None,
+        custom_macros: Mapping[str, CustomMacroRule] | None = None,
     ) -> None:
         self.file_path = file_path
         self.line_map = line_map
         self.findings: list[CryptoFinding] = []
+        self._custom_macros: dict[str, CustomMacroRule] = (
+            {k.upper(): v for k, v in custom_macros.items()} if custom_macros else {}
+        )
         self.equ_symbols: dict[str, int] = (
             dict(initial_symbols.equ_symbols) if initial_symbols else {}
         )
@@ -439,6 +448,35 @@ class HLASMCBOMListener(HLASMCryptoListener):
             extra_syms=resolved_targets,
         )
         self._check_attls(stmt, expanded_tokens)
+        self._check_custom_macro(stmt)
+
+    def _check_custom_macro(self, stmt: _ParsedStmt) -> None:
+        rule = self._custom_macros.get(stmt.op)
+        if rule is None:
+            return
+        self.findings.append(
+            CryptoFinding(
+                asset_type=rule.asset_type,
+                name=rule.name,
+                primitive=rule.primitive,
+                parameter_set_id=rule.parameter_set_id,
+                mode=rule.mode,
+                curve=rule.curve,
+                execution_environment=rule.execution_environment,
+                classical_security_level=rule.classical_security_level,
+                nist_quantum_security_level=rule.nist_quantum_security_level,
+                oid=rule.oid,
+                crypto_functions=rule.crypto_functions,
+                protocol_version=rule.protocol_version,
+                material_type=rule.material_type,
+                csect=self._current_csect,
+                properties=(("cbom:hlasm:custom-macro", rule.opcode),),
+                file_path=self.file_path,
+                line_numbers=stmt.orig_lines,
+                symbols=(stmt.op,),
+                context_snippet=stmt.snippet,
+            )
+        )
 
     def _extract_indirect_reg_target(self, stmt: _ParsedStmt) -> str | None:
         raw_reg: str | None = None

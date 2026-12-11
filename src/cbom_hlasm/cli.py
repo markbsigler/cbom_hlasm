@@ -10,14 +10,17 @@ from typing import cast
 
 from . import __version__
 from .cbom_builder import CycloneDXCBOMDict, build_cyclonedx_cbom
+from .config import PolicyConfig, load_policy_config
 from .normalizer import SourceFormat
-from .policy import RiskLevel, evaluate_findings, exceeds_threshold
+from .policy import PolicyAssessment, RiskLevel, evaluate_findings, exceeds_threshold
 from .reporters import (
+    build_diff_markdown_report,
     build_markdown_report,
     build_sarif_report,
+    diff_cyclonedx_cboms,
     merge_cyclonedx_cboms,
 )
-from .scanner import HLASM_EXTENSIONS, scan_hlasm_file, scan_paths
+from .scanner import HLASM_EXTENSIONS, ScanReport, scan_hlasm_file, scan_paths
 from .validation import validate_cyclonedx_cbom
 
 
@@ -73,7 +76,20 @@ def build_parser() -> argparse.ArgumentParser:
         dest="source_format",
         choices=[fmt.value for fmt in SourceFormat],
         default=SourceFormat.AUTO.value,
-        help="HLASM source layout: auto (default), fixed (80-col), or free",
+        help="HLASM source layout: auto (default), fixed (80-col), free, or listing",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to cbom-hlasm TOML config (custom macros, overrides, suppressions)",
+    )
+    parser.add_argument(
+        "--diff",
+        dest="diff_baseline",
+        type=Path,
+        default=None,
+        help="Baseline CycloneDX 1.6 CBOM JSON to diff against current scan results",
     )
     parser.add_argument(
         "-I",
@@ -192,6 +208,77 @@ def _run_merge_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def _render_diff_output(
+    args: argparse.Namespace,
+    report: ScanReport,
+) -> tuple[str | None, int]:
+    try:
+        baseline = _load_cbom_json(args.diff_baseline)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"cbom-hlasm: error: {exc}", file=sys.stderr)
+        return None, 2
+    current = build_cyclonedx_cbom(
+        report.findings,
+        app_name=args.app_name,
+        app_version=args.app_version,
+        metadata_properties=report.to_metadata_properties(),
+        include_csect_hierarchy=args.csect_hierarchy,
+    )
+    diff = diff_cyclonedx_cboms(baseline, current)
+    if args.output_format == "markdown":
+        return (
+            build_diff_markdown_report(
+                diff,
+                baseline_label=str(args.diff_baseline),
+                current_label=args.app_name,
+            ),
+            0,
+        )
+    return json.dumps(diff, indent=2), 0
+
+
+def _render_output(
+    args: argparse.Namespace,
+    report: ScanReport,
+    assessments: Sequence[PolicyAssessment],
+) -> tuple[str | None, int]:
+    if args.diff_baseline is not None:
+        return _render_diff_output(args, report)
+
+    if args.output_format == "cyclonedx":
+        cbom = build_cyclonedx_cbom(
+            report.findings,
+            app_name=args.app_name,
+            app_version=args.app_version,
+            metadata_properties=report.to_metadata_properties(),
+            include_csect_hierarchy=args.csect_hierarchy,
+        )
+        if args.validate:
+            rc = _validate_cbom_or_report(cbom)
+            if rc != 0:
+                return None, rc
+        return json.dumps(cbom, indent=2), 0
+
+    if args.output_format == "sarif":
+        sarif = build_sarif_report(
+            assessments,
+            include_low=args.include_low,
+            diagnostics=report.diagnostics,
+        )
+        return json.dumps(sarif, indent=2), 0
+
+    return (
+        build_markdown_report(
+            assessments,
+            app_name=args.app_name,
+            files_scanned=report.files_scanned,
+            parse_errors=report.parse_errors,
+            diagnostics=report.diagnostics,
+        ),
+        0,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the cbom-hlasm CLI and return an exit status code."""
     parser = build_parser()
@@ -211,6 +298,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     source_format = SourceFormat(args.source_format)
 
     try:
+        config: PolicyConfig | None = (
+            load_policy_config(args.config) if args.config is not None else None
+        )
         report = scan_paths(
             args.targets,
             encoding=args.encoding,
@@ -219,41 +309,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             extensions=extensions,
             include_extensionless=args.include_extensionless,
             jobs=args.jobs,
+            config=config,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"cbom-hlasm: error: {exc}", file=sys.stderr)
         return 2
 
-    assessments = evaluate_findings(report.findings)
-
-    if args.output_format == "cyclonedx":
-        cbom = build_cyclonedx_cbom(
-            report.findings,
-            app_name=args.app_name,
-            app_version=args.app_version,
-            metadata_properties=report.to_metadata_properties(),
-            include_csect_hierarchy=args.csect_hierarchy,
-        )
-        if args.validate:
-            rc = _validate_cbom_or_report(cbom)
-            if rc != 0:
-                return rc
-        rendered = json.dumps(cbom, indent=2)
-    elif args.output_format == "sarif":
-        sarif = build_sarif_report(
-            assessments,
-            include_low=args.include_low,
-            diagnostics=report.diagnostics,
-        )
-        rendered = json.dumps(sarif, indent=2)
-    else:
-        rendered = build_markdown_report(
-            assessments,
-            app_name=args.app_name,
-            files_scanned=report.files_scanned,
-            parse_errors=report.parse_errors,
-            diagnostics=report.diagnostics,
-        )
+    assessments = evaluate_findings(report.findings, config=config)
+    rendered, rc = _render_output(args, report, assessments)
+    if rc != 0 or rendered is None:
+        return rc
 
     _write_output(rendered, args.output)
 
