@@ -59,8 +59,8 @@ _OILH_SHIFT: Final = 16
 _OILH_MASK: Final = 0xFFFF
 _UNCOND_BRANCH_OPS: Final = frozenset({"B", "BR", "J", "JLU", "BCR"})
 _SECTION_DIRECTIVES: Final = frozenset({"CSECT", "RSECT", "START"})
-_SYSTEM_SSL_OPS: Final = frozenset(
-    {"CALL", "LINK", "LOAD", "ATTACH", "DC", "L", "BASR", "BALR", "BRASL"}
+_SYSTEM_SSL_OPS: Final = (
+    frozenset({"CALL", "DC", "BRASL"}) | _INDIRECT_CALL_OPS | _DIRECT_EP_OPS
 )
 _VOLATILE_REGS: Final = frozenset({"R0", "R1", "R14", "R15"})
 _MIN_BINARY_OPERANDS: Final = 2
@@ -160,6 +160,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
         )
         self._statements: list[_ParsedStmt] = []
         self._vcon_defs: dict[str, tuple[str, _ParsedStmt, str | None]] = {}
+        self._deferred_loads: list[tuple[str, _ParsedStmt, str | None]] = []
         self._called_services: set[str] = set()
         self._current_csect: str | None = None
         self._reg_ints: dict[str, int] = {}
@@ -278,7 +279,17 @@ class HLASMCBOMListener(HLASMCryptoListener):
             if stmt.op == "DS":
                 continue
 
-            # Resolve EP=TARGET on LOAD/LINK/ATTACH/XCTL and indirect BASR/BALR calls.
+            if stmt.op == "LOAD":
+                for operand in stmt.operands:
+                    ep_match = _EP_KW_RE.match(operand)
+                    if ep_match:
+                        self._deferred_loads.append(
+                            (ep_match.group(1), stmt, self._current_csect)
+                        )
+                self._update_register_state(stmt)
+                continue
+
+            # Resolve EP=TARGET on LINK/ATTACH/XCTL and indirect BASR/BALR calls.
             resolved_targets = self._extract_call_targets(stmt, operand_tokens)
             self._check_icsf(stmt, resolved_targets, operand_tokens)
             self._check_racf(stmt, resolved_targets)
@@ -298,7 +309,7 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 targets.append(sym)
                 self._called_services.add(sym)
 
-        if stmt.op in _DIRECT_EP_OPS or stmt.op == "LOAD":
+        if stmt.op in _DIRECT_EP_OPS:
             for operand in stmt.operands:
                 ep_match = _EP_KW_RE.match(operand)
                 if ep_match:
@@ -306,10 +317,11 @@ class HLASMCBOMListener(HLASMCryptoListener):
                     targets.append(sym)
                     self._called_services.add(sym)
 
+        is_call_site = stmt.op not in _REG_MEM_LOAD_OPS
         for token in operand_tokens:
             if token not in targets:
                 targets.append(token)
-                if token in ICSF_SERVICES or token in RACF_SERVICES:
+                if is_call_site and (token in ICSF_SERVICES or token in RACF_SERVICES):
                     self._called_services.add(token)
 
         return tuple(targets)
@@ -590,6 +602,27 @@ class HLASMCBOMListener(HLASMCryptoListener):
                 )
             )
 
+    def _emit_gsk_finding(self, stmt: _ParsedStmt, sym: str) -> None:
+        gsk_spec = classify_gsk_symbol(sym)
+        self.findings.append(
+            CryptoFinding(
+                asset_type=gsk_spec.asset_type,
+                name=gsk_spec.name,
+                primitive=gsk_spec.primitive,
+                crypto_functions=gsk_spec.functions,
+                protocol_version=gsk_spec.protocol_version,
+                csect=self._current_csect,
+                properties=(
+                    ("cbom:hlasm:gsk-symbol", sym),
+                    ("cbom:hlasm:gsk-category", gsk_spec.category),
+                ),
+                file_path=self.file_path,
+                line_numbers=stmt.orig_lines,
+                symbols=(stmt.op, sym),
+                context_snippet=stmt.snippet,
+            )
+        )
+
     def _check_system_ssl(
         self,
         stmt: _ParsedStmt,
@@ -599,30 +632,27 @@ class HLASMCBOMListener(HLASMCryptoListener):
     ) -> None:
         if stmt.op not in _SYSTEM_SSL_OPS:
             return
-        candidates = list(GSK_SYMBOL_RE.findall(joined_operands))
+        vcon_targets = (
+            {
+                t
+                for opnd in stmt.operands
+                if (t := extract_vcon_target(opnd)) is not None
+            }
+            if stmt.op == "DC"
+            else set()
+        )
+        candidates = [
+            sym
+            for sym in GSK_SYMBOL_RE.findall(joined_operands)
+            if sym not in vcon_targets
+        ]
         for extra in extra_syms:
             if GSK_SYMBOL_RE.fullmatch(extra):
                 candidates.append(extra)
         for sym in dict.fromkeys(candidates):
-            gsk_spec = classify_gsk_symbol(sym)
-            self.findings.append(
-                CryptoFinding(
-                    asset_type=gsk_spec.asset_type,
-                    name=gsk_spec.name,
-                    primitive=gsk_spec.primitive,
-                    crypto_functions=gsk_spec.functions,
-                    protocol_version=gsk_spec.protocol_version,
-                    csect=self._current_csect,
-                    properties=(
-                        ("cbom:hlasm:gsk-symbol", sym),
-                        ("cbom:hlasm:gsk-category", gsk_spec.category),
-                    ),
-                    file_path=self.file_path,
-                    line_numbers=stmt.orig_lines,
-                    symbols=(stmt.op, sym),
-                    context_snippet=stmt.snippet,
-                )
-            )
+            if stmt.op != "DC":
+                self._called_services.add(sym)
+            self._emit_gsk_finding(stmt, sym)
 
     def _check_hardcoded_material(self, stmt: _ParsedStmt) -> None:
         label = stmt.label
@@ -656,15 +686,20 @@ class HLASMCBOMListener(HLASMCryptoListener):
         )
 
     def _emit_uncalled_vcons(self) -> None:
-        for _label, (target, stmt, csect) in self._vcon_defs.items():
-            if target in self._called_services:
+        deferred = [*self._vcon_defs.values(), *self._deferred_loads]
+        emitted: set[str] = set()
+        for target, stmt, csect in deferred:
+            if target in self._called_services or target in emitted:
                 continue
+            emitted.add(target)
             saved_csect = self._current_csect
             self._current_csect = csect
             if target in ICSF_SERVICES:
                 self._check_icsf(stmt, (target,), ())
             elif target in RACF_SERVICES:
                 self._check_racf(stmt, (target,))
+            elif GSK_SYMBOL_RE.fullmatch(target):
+                self._emit_gsk_finding(stmt, target)
             self._current_csect = saved_csect
 
 

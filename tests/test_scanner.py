@@ -863,3 +863,52 @@ def test_review_fix5_oilh_la_expressions_and_volatile_clobbering() -> None:
     assert kmcs[2].unresolved
     assert kmcs[3].unresolved
     assert kmcs[4].unresolved
+
+
+def test_review_fix6_no_duplicate_load_ep_or_ssl_vcon_findings() -> None:
+    source = "\n".join(
+        [
+            "INDMOD   CSECT",
+            # LOAD EP= followed by LR + BASR must report CSNBHMAC once at BASR
+            "         LOAD  EP=CSNBHMAC",
+            "         LR    R15,R0",
+            "         BASR  R14,R15",
+            # Uncalled LOAD EP= still emits once via deferred fallback
+            "         LOAD  EP=IRRSDL64",
+            # L =V(GSK*) + BASR must report GSK_ENVIRONMENT_OPEN once at BASR
+            "         L     R15,=V(GSK_ENVIRONMENT_OPEN)",
+            "         BASR  R14,R15",
+            # DC V(GSK*) + L + BASR must report GSK_SECURE_SOC_INIT once at BASR
+            "         L     R15,V_GSK",
+            "         BASR  R14,R15",
+            "V_GSK    DC    V(GSK_SECURE_SOC_INIT)",
+            # Uncalled DC V(GSK*) still emits once via deferred fallback
+            "V_GSK2   DC    V(GSK_ATTRIBUTE_SET_ENUM)",
+            # Non-V-con GSK DC string constant still emits at DC
+            "TLS13    DC    C'GSK_PROTOCOL_TLSV1_3'",
+            "         END   INDMOD",
+        ]
+    )
+    findings = scan_hlasm_source(source)
+
+    hmac = [f for f in findings if f.name == "ICSF-HMAC"]
+    assert len(hmac) == 1
+    assert hmac[0].symbols == ("BASR", "CSNBHMAC")
+
+    racf = [f for f in findings if "IRRSDL64" in f.name]
+    assert len(racf) == 1
+    assert racf[0].symbols == ("LOAD", "IRRSDL64")
+
+    gsk_open = [f for f in findings if "GSK_ENVIRONMENT_OPEN" in f.symbols]
+    assert len(gsk_open) == 1
+    assert gsk_open[0].symbols == ("BASR", "GSK_ENVIRONMENT_OPEN")
+
+    gsk_init = [f for f in findings if "GSK_SECURE_SOC_INIT" in f.symbols]
+    assert len(gsk_init) == 1
+    assert gsk_init[0].symbols == ("BASR", "GSK_SECURE_SOC_INIT")
+
+    gsk_attr = [f for f in findings if "GSK_ATTRIBUTE_SET_ENUM" in f.symbols]
+    assert len(gsk_attr) == 1
+    assert gsk_attr[0].symbols == ("DC", "GSK_ATTRIBUTE_SET_ENUM")
+
+    assert any(f.protocol_version == "1.3" for f in findings)
